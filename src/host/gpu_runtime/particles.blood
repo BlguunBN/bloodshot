@@ -45,6 +45,20 @@ pub fn eval_particles_gpu(
     if count.to_u64() > bloodshot.PARTICLE_MAX_INSTANCES {
         fail host_error("eval_particles_gpu: count $count exceeds PARTICLE_MAX_INSTANCES")
     }
+    // BsParticleEmitter packs rate/burst and count/remainder into the last two words.
+    // Stream births divide by rate; force integration subtracts elapsed from sample_ns.
+    let rate = pkt.timing[6] & 0xffff_ffffu64
+    let burst = pkt.timing[6] >> 32
+    let remainder = pkt.timing[7] >> 32
+    if pkt.timing[3] == 0 || pkt.timing[4] > pkt.timing[3]
+        || burst > count.to_u64() || rate > 100_000_000
+        || (count.to_u64() > burst && (rate == 0 || remainder >= rate)) {
+        fail host_error("eval_particles_gpu: invalid particle emitter window")
+    }
+    if pkt.forces.count > pkt.forces.starts.len
+        || (pkt.forces.count > 0 && pkt.forces.sample_ns < pkt.timing[2]) {
+        fail host_error("eval_particles_gpu: invalid force interval count or source clock")
+    }
     if !std.f32.is_finite(streak_s) || streak_s < 0.0 || streak_s > 60.0 {
         fail host_error("eval_particles_gpu: streak_s out of range 0..=60")
     }

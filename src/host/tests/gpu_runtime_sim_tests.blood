@@ -163,7 +163,7 @@ test "gpu_rt.sim: layer compositor, particle eval, and custom shader leak zero h
 
         // Particle packet ABI is 944 bytes and evaluates cleanly.
         let pkt = bloodshot.ParticleGpuPacket {
-            timing: [1, 0, 500_000_000, 2_000_000_000, 0, 0, 100u64 << 32, 300]
+            timing: [1, 0, 500_000_000, 2_000_000_000, 0, 0, 300u64 << 32, 300]
             values: [0.0; 48]
             forces: bloodshot.ParticleForces {}
         }
@@ -250,6 +250,35 @@ test "gpu_rt.sim: empty fractional rectangles and NaN opacity leave the frame un
         ] {
             let t = dispatch_custom_bgra(.Spirv, [], "main", spec, mut dst)?
             assert t.dispatches == 0 && dst == [42u8; 16]
+        }
+        assert_no_leaks()
+    }
+}
+
+test "gpu_rt.sim: reject invalid emitter windows and force clocks before dispatch" {
+    provide { gpu.Gpu.Sim } {
+        let base = bloodshot.ParticleGpuPacket {
+            timing: [1, 0, 500_000_000, 2_000_000_000, 0, 0, 10, 300]
+            values: [0.0; 48]
+            forces: bloodshot.ParticleForces {}
+        }
+        for i in 0..8u32 {
+            let bad = base
+            match i {
+                0 => { bad.timing[6] = 100u64 << 32 }
+                1 => { bad.timing[6] = 301u64 << 32 }
+                2 => { bad.timing[6] = 100_000_001 }
+                3 => { bad.timing[7] = (10u64 << 32) | 300 }
+                4 => { bad.timing[3] = 0 }
+                5 => { bad.timing[4] = bad.timing[3] + 1 }
+                6 => { bad.forces.count = 17; bad.forces.sample_ns = bad.timing[2] }
+                _ => { bad.forces.count = 1 }
+            }
+            let rejected = try {
+                let _ = eval_particles_gpu(bad, 0.0)?
+                false
+            } catch { bloodshot.Error { kind, .. } => kind is .Host }
+            assert rejected
         }
         assert_no_leaks()
     }
