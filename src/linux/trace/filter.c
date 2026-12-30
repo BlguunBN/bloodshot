@@ -6,6 +6,12 @@
 // never dividing partial coverage by one pigment.
 #include "transport.h"
 
+// Keep smooth_quad and smooth_scalar bit-identical on FMA targets regardless of
+// 4-pixel quad alignment (unaligned --crop ROIs and halo edges): scalar
+// dot()/lum()/sq() split products across statements, whereas smooth_quad writes
+// them inline and would otherwise contract into FMA under -ffp-contract=on.
+#pragma clang fp contract(off)
+
 typedef int32_t I4 __attribute__((ext_vector_type(4)));
 typedef uint32_t U4 __attribute__((ext_vector_type(4)));
 
