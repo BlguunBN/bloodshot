@@ -40,15 +40,21 @@ pub fn dispatch_custom_bgra(
     if bgra.len() < need {
         fail host_error("dispatch_custom_bgra: BGRA slice shorter than width * height * 4")
     }
-    if !std.f32.is_finite(spec.scale) || spec.scale <= 0.0 || spec.alpha < 0.004 {
+    let x1 = spec.rect_x + spec.rect_w
+    let y1 = spec.rect_y + spec.rect_h
+    if !std.f32.is_finite(spec.scale) || spec.scale <= 0.0 || !(spec.alpha >= 0.004)
+        || !std.f32.is_finite(spec.rect_x) || !std.f32.is_finite(spec.rect_y)
+        || !std.f32.is_finite(x1) || !std.f32.is_finite(y1)
+        || !(x1 > spec.rect_x && y1 > spec.rect_y) {
         return PassTiming {}
     }
-    let wf = spec.width.to_f32()
-    let hf = spec.height.to_f32()
-    let x0f = std.f32.clamp(std.f32.floor(spec.rect_x * spec.scale), 0.0, wf)
-    let y0f = std.f32.clamp(std.f32.floor(spec.rect_y * spec.scale), 0.0, hf)
-    let x1f = std.f32.clamp(std.f32.ceil((spec.rect_x + spec.rect_w) * spec.scale), 0.0, wf)
-    let y1f = std.f32.clamp(std.f32.ceil((spec.rect_y + spec.rect_h) * spec.scale), 0.0, hf)
+    let wf = spec.width.to_f64()
+    let hf = spec.height.to_f64()
+    let scale = spec.scale.to_f64()
+    let x0f = std.f64.clamp(std.f64.floor(spec.rect_x.to_f64() * scale), 0.0, wf)
+    let y0f = std.f64.clamp(std.f64.floor(spec.rect_y.to_f64() * scale), 0.0, hf)
+    let x1f = std.f64.clamp(std.f64.ceil(x1.to_f64() * scale), 0.0, wf)
+    let y1f = std.f64.clamp(std.f64.ceil(y1.to_f64() * scale), 0.0, hf)
     if x1f <= x0f || y1f <= y0f {
         return PassTiming {}
     }
@@ -102,7 +108,7 @@ pub fn dispatch_custom_bgra(
     u.push_u32_le(spec.width)
     u.push_u32_le(std.f32.to_bits(spec.scale))
     u.push_u32_le(std.f32.to_bits(spec.time_s))
-    u.push_u32_le(std.f32.to_bits(spec.alpha))
+    u.push_u32_le(std.f32.to_bits(std.f32.min(spec.alpha, 1.0)))
     u.push_u32_le(std.f32.to_bits(spec.rect_x))
     u.push_u32_le(std.f32.to_bits(spec.rect_y))
     u.push_u32_le(std.f32.to_bits(spec.rect_w))

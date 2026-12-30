@@ -239,3 +239,18 @@ test "gpu_rt.sim: custom dispatch rejects incompatible resource layouts" {
         assert rejected
     }
 }
+test "gpu_rt.sim: empty fractional rectangles and NaN opacity leave the frame untouched" {
+    provide { gpu.Gpu.Sim } {
+        let dst = [42u8; 16]
+        let base = CustomDispatchSpec { width: 2, height: 2, rect_x: 0.5, rect_w: 1.0, rect_h: 1.0 }
+        for spec in [
+            CustomDispatchSpec { rect_w: 0.0, ..base },
+            CustomDispatchSpec { alpha: std.f32.NAN, ..base },
+            CustomDispatchSpec { rect_x: std.f32.NAN, ..base },
+        ] {
+            let t = dispatch_custom_bgra(.Spirv, [], "main", spec, mut dst)?
+            assert t.dispatches == 0 && dst == [42u8; 16]
+        }
+        assert_no_leaks()
+    }
+}
