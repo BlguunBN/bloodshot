@@ -345,4 +345,53 @@ priv fn test_raw_rejections_leave_files_intact(ctx: Ctx)
         check_rejected(ctx, g, ctx.clip, lp, ["--raw", "gray8"])?
         check_rejected(ctx, g, ctx.clip, g.previous, ["--raw", "gray8", "--meta", lp.clone()])?
     }
+    // Dot leaves, relative/absolute aliases, symlinked parents and case-variant new targets.
+    check_rejected(ctx, g, ctx.clip, ".", ["--raw", "gray8"])?
+    check_rejected(ctx, g, ctx.clip, "..", ["--raw", "gray8"])?
+    let alias_dir = join_path(ctx.dir, "alias-real")
+    let alias_sub = join_path(alias_dir, "sub")
+    std.sys.Fs.make_dir_all(alias_sub)?
+    let abs_new = join_path(alias_dir, "new.bin")
+    check_rejected(ctx, g, ctx.clip, abs_new, ["--raw", "gray8", "--meta", join_path(alias_sub, "../new.bin")])?
+    check(!std.sys.Fs.exists(abs_new)?, "alias-real/new.bin was created on .. alias")?
+    let rel_res = run_raw(ctx.binary, [
+        ctx.clip.clone(), "--raw", "gray8", "--from", "f0", "--to", "f1",
+        "--out", "new.bin", "--meta", abs_new.clone(),
+    ], alias_dir, .None)?
+    check(rel_res.status is .Code { code } && code > 0, "expected rejection for relative vs abs alias")?
+    check(!std.sys.Fs.exists(abs_new)?, "alias-real/new.bin was created on rel/abs alias")?
+
+    let dir_link: Option<str> = if std.os.target() is .Windows {
+        .None
+    } else {
+        let dl = join_path(ctx.dir, "alias-link")
+        std.sys.Fs.symlink(alias_dir, dl)?
+        check_rejected(ctx, g, ctx.clip, abs_new, ["--raw", "gray8", "--meta", join_path(dl, "new.bin")])?
+        check(!std.sys.Fs.exists(abs_new)?, "alias-real/new.bin was created on symlink-parent alias")?
+        .Some(dl)
+    }
+
+    let probe_lo = join_path(alias_dir, ".ci-probe-a")
+    let probe_hi = join_path(alias_dir, ".ci-probe-A")
+    std.sys.Fs.write(probe_lo, std.bytes.of_str("p"))?
+    let is_ci = std.sys.Fs.exists(probe_hi)?
+    std.sys.Fs.remove(probe_lo)?
+    let case_lo = join_path(alias_dir, "out.bin")
+    let case_hi = join_path(alias_dir, "OUT.bin")
+    if is_ci {
+        check_rejected(ctx, g, ctx.clip, case_lo, ["--raw", "gray8", "--from", "f0", "--to", "f1", "--meta", case_hi.clone()])?
+        check(!std.sys.Fs.exists(case_lo)?, "out.bin was created on case-insensitive alias")?
+        if dir_link is .Some(dl) {
+            check_rejected(ctx, g, ctx.clip, case_lo, ["--raw", "gray8", "--from", "f0", "--to", "f1", "--meta", join_path(dl, "OUT.bin")])?
+            check(!std.sys.Fs.exists(case_lo)?, "out.bin was created on symlink-parent case alias")?
+        }
+    } else {
+        let _ = run_ok(ctx.binary, [
+            ctx.clip.clone(), "--raw", "gray8", "--size", "80x45", "--from", "f0", "--to", "f1",
+            "--out", case_lo.clone(), "--meta", case_hi.clone(),
+        ], alias_dir, .None)?
+        check(std.sys.Fs.read(case_lo)?.len() == 80 * 45, "case-sensitive out.bin pixel length")?
+        let cm = parse_json(std.sys.Fs.read(case_hi)?.view_of(), "OUT.bin")?
+        check(j_u64(cm, "count")? == 1, "case-sensitive OUT.bin count")?
+    }
 }

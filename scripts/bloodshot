@@ -257,6 +257,9 @@ case "$cmd" in
         frames_pkgs=('libavfilter >= 11')
         frames_need="FFmpeg 8+ with libx264 and ffprobe"
       fi
+      if [[ $OSTYPE == darwin* ]] || (command -v pkg-config >/dev/null && pkg-config --exists "${frames_pkgs[@]}"); then
+        (lock_compiler && frames_workspace && "$BLOOD" test raw_io_tests.blood --frozen)
+      fi
       if command -v ffprobe >/dev/null && command -v ffmpeg >/dev/null &&
          command -v pkg-config >/dev/null && pkg-config --exists "${frames_pkgs[@]}" &&
          [[ "$(ffmpeg -v error -encoders)" == *" libx264 "* ]]; then
