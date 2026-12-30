@@ -59,10 +59,27 @@ pub fn dispatch_custom_bgra(
 
     match format {
         .Spirv => {
-            let _ = shader_reflect.validate_spirv_module(
+            let info = shader_reflect.validate_spirv_module(
                 shader_bytes, entry, shader_reflect.StageMask.compute(), .Some(spec.workgroup),
             ) catch {
                 _ => fail host_error("dispatch_custom_bgra: invalid SPIR-V module for '$entry'")
+            }
+            let expected = if spec.bind_source_snapshot { 3u64 } else { 2u64 }
+            if info.has_push_constants || info.bindings.len() != expected {
+                fail host_error("dispatch_custom_bgra: incompatible SPIR-V resource layout")
+            }
+            for slot in 0..expected {
+                let .Some(binding) = info.binding_for(0, slot.to_u32()) else {
+                    fail host_error("dispatch_custom_bgra: missing group 0 binding $slot")
+                }
+                let kind: shader_reflect.SpirvDescriptorKind = match slot {
+                    0 => .StorageBuffer
+                    1 => .UniformBuffer
+                    _ => .StorageBufferReadOnly
+                }
+                if binding.kind != kind {
+                    fail host_error("dispatch_custom_bgra: incompatible resource at group 0 binding $slot")
+                }
             }
         }
         .Msl => {

@@ -265,29 +265,7 @@ priv fn pack_u32s(xs: [u32]) -> Vec<u8> {
 }
 
 priv fn f32_to_f16_bits(v: f32) -> u16 {
-    let bits = std.f32.to_bits(v)
-    let sign = (bits >> 16) & 0x8000u32
-    let exp = (bits >> 23) & 0xffu32
-    let mant = bits & 0x7fffffu32
-    if exp == 0xffu32 {
-        return (sign | 0x7c00u32 | (if mant != 0 { 0x0200u32 } else { 0u32 })).to_u16()
-    }
-    let e = exp.to_i32() - 127 + 15
-    if e >= 31 {
-        return (sign | 0x7c00u32).to_u16()
-    }
-    if e <= 0 {
-        if e < -10 { return sign.to_u16() }
-        let m = (mant | 0x800000u32) >> (1 - e).to_u32()
-        let round = (m >> 13) & 1u32
-        let rem = m & 0x1fffu32
-        let add = if rem > 0x1000u32 || (rem == 0x1000u32 && round == 1u32) { 1u32 } else { 0u32 }
-        return (sign | ((m >> 13) + add)).to_u16()
-    }
-    let half_m = mant >> 13
-    let rem = mant & 0x1fffu32
-    let add = if rem > 0x1000u32 || (rem == 0x1000u32 && (half_m & 1u32) == 1u32) { 1u32 } else { 0u32 }
-    (sign | ((e.to_u32() << 10) + half_m + add)).to_u16()
+    std.f16.to_bits(v.to_f16())
 }
 
 priv fn pack_f32_to_f16_bytes(xs: [f32]) -> Vec<u8> {
