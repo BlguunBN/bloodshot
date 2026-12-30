@@ -262,7 +262,7 @@ uint64_t bloodshot_text_bidi_runs(const uint8_t *s, uint64_t n,
     }
   }
 
-  float pt = (float)size_milli / 16.0f;
+  float pt = (float)size_milli / 64.0f;
   if (pt < 6.0f)
     pt = 6.0f;
   float sc = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;

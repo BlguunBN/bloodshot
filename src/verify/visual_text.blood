@@ -52,7 +52,7 @@ pub fn FaceTables.slot(t: FaceTables, face: u8) -> Option<u64> {
 priv fn FaceTables.exact_uncovered(mut t: FaceTables, face: u8, size_milli: u16, s: str) -> f32 needs { TextHost } {
     let key = exact_run_key(face, size_milli, s)
     if t.exact.lookup(key) is .Some(cached) { return cached }
-    let w = exact_advance(s, size_milli.to_f32() / 16.0, face)
+    let w = exact_advance(s, size_milli.to_f32() / ui.engine.RUN_SIZE_UNITS_PER_PT, face)
     if std.f32.is_finite(w) && w >= 0.0 {
         t.exact.insert(move key, w)
     }
@@ -81,11 +81,12 @@ priv fn measure_uncovered_runs(
     }
 }
 
-/// Quantizes `size_pt` to 1/16 pt the same way `ui.engine.text_run` encodes `TextRun.size_milli`.
+/// Quantizes `size_pt` to 1/64 pt the same way `ui.engine.text_run` encodes `TextRun.size_milli`.
 priv fn run_size_milli(size_pt: f32) -> u16 {
     if !(size_pt > 0.0) { return 0u16 }
-    if size_pt >= 4095.9375 { return 65535u16 }
-    let q = std.f32.floor(size_pt * 16.0 + 0.5)
+    let u = ui.engine.RUN_SIZE_UNITS_PER_PT
+    if size_pt >= 65535.0 / u { return 65535u16 }
+    let q = std.f32.floor(size_pt * u + 0.5)
     if q < 1.0 { 1u16 } else if q >= 65535.0 { 65535u16 } else { q.to_u16() }
 }
 
@@ -256,13 +257,13 @@ priv fn record_word_collision(p: WordPair, text_bytes: [u8], mut hits: Vec<WordC
     let box_b = p.box_b
     let gap = p.gap
     for hi in 0..hits.len() {
-        let h = hits[hi]
-        let same_ab = h.key_a == key_a && h.key_b == key_b
-        let same_ba = h.key_a == key_b && h.key_b == key_a
+        let same_ab = hits[hi].key_a == key_a && hits[hi].key_b == key_b
+        let same_ba = hits[hi].key_a == key_b && hits[hi].key_b == key_a
         if same_ab || same_ba {
-            let next_span = if h.last_frame == f { h.span_frames } else { h.span_frames + 1 }
-            let next_min = if gap < h.min_gap_pt { gap } else { h.min_gap_pt }
-            hits[hi] = WordCollisionHit { last_frame: f, span_frames: next_span, min_gap_pt: next_min, ..h }
+            let prev = hits[hi].clone()
+            let next_span = if prev.last_frame == f { prev.span_frames } else { prev.span_frames + 1 }
+            let next_min = if gap < prev.min_gap_pt { gap } else { prev.min_gap_pt }
+            hits[hi] = WordCollisionHit { last_frame: f, span_frames: next_span, min_gap_pt: next_min, ..prev }
             return
         }
     }
@@ -454,7 +455,7 @@ pub fn frame_min_font_pt(fb: ui.engine.FrameBuffers, cur_min: f32) -> f32 {
     for i in 0..fb.runs.len() {
         let r = fb.runs[i]
         if r.rgba[3] < 128u8 || r.byte_len == 0u32 { continue }
-        let pt = r.size_milli.to_f32() / 16.0
+        let pt = r.size_milli.to_f32() / ui.engine.RUN_SIZE_UNITS_PER_PT
         if pt > 0.0 && (best <= 0.0 || pt < best) { best = pt }
     }
     best
@@ -516,7 +517,7 @@ test "bloodshot.verify: a measured FaceTables judges a registered face at CoreTe
             clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
             byte_off: 0u32
             byte_len: s.len.to_u32()
-            size_milli: (pt * 16.0).to_u16()
+            size_milli: (pt * ui.engine.RUN_SIZE_UNITS_PER_PT).to_u16()
             face: 206u8
             align: 0u8
             rgba: [245u8, 245u8, 247u8, 255u8]

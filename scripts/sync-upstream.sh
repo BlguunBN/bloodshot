@@ -78,8 +78,8 @@ else
   echo "sync-upstream: $BLOOD_DIR has no .git (unpacked archive); skipping pin check" >&2
 fi
 
-TOP_DIRS=(abi ui audio color timeline noise math materials motion)
-PACKAGES=(abi ui ui/authority ui/doc ui/handoff ui/render_plan ui/tokens audio audio/sfx color timeline noise math materials motion)
+TOP_DIRS=(abi gpu shader_reflect objc gpu_runtime ui audio color timeline noise math materials motion)
+PACKAGES=(abi gpu shader_reflect objc gpu_runtime ui ui/authority ui/doc ui/handoff ui/render_plan ui/tokens audio audio/sfx color timeline noise math materials motion)
 
 mkdir -p "$ROOT/pkg" "$ROOT/.blood"
 chmod -R u+w "$ROOT/pkg" 2>/dev/null || true
@@ -141,4 +141,4 @@ if [[ "$UPDATE_PIN" -eq 1 ]]; then
   printf '%s\n' "$ACTUAL_SHA" > "$PIN_FILE"
   echo "sync-upstream: pinned scripts/BLOOD_SHA to $ACTUAL_SHA"
 fi
-echo "sync-upstream: synced read-only 15 consolidated pkg/* members and sealed .blood/std-store from $BLOOD_DIR"
+echo "sync-upstream: synced read-only 19 consolidated pkg/* members and sealed .blood/std-store from $BLOOD_DIR"

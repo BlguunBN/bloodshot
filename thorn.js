@@ -38,7 +38,7 @@ const bloodPkg = thorn.build({
   script: String.raw`
     set -e
     mkdir -p "$out/pkg"
-    for d in abi ui audio color timeline noise math materials motion; do
+    for d in abi gpu shader_reflect objc gpu_runtime ui audio color timeline noise math materials motion; do
       cp -a "pkg/$d" "$out/pkg/$d"
     done
     find "$out/pkg" -type d -name tests -prune -exec rm -rf {} +
