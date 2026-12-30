@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VER="0.0.26"
 BLOOD_SHA="$(tr -d '[:space:]' < "$ROOT/scripts/BLOOD_SHA")"
 # Keep in sync with bloodPkg.source.sha256 in thorn.js and $BloodSrcSha256 in scripts/windows-setup.ps1.
-EXPECTED_SRC_SHA256="ff48a88fd40369b6bd32fb25396b6c89f763043eb62c23afcadfb7f649eceabe"
+EXPECTED_SRC_SHA256="a0bab6068fda307123aa2ce5eca5e7498d35f0e601b476213996e84b2adbe3a7"
 REV="${VER}-${BLOOD_SHA:0:9}"
 TAG="v${VER}"
 REPO="${BLOODSHOT_TOOLCHAIN_REPO:-anomalyco/blood}"

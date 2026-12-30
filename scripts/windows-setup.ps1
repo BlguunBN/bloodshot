@@ -46,7 +46,7 @@ $BloodSha9      = $BloodSha.Substring(0, 9)
 $BloodRepo      = if ([string]::IsNullOrWhiteSpace($env:BLOODSHOT_TOOLCHAIN_REPO)) { 'anomalyco/blood' } else { $env:BLOODSHOT_TOOLCHAIN_REPO.Trim() }
 $BloodZipName   = "blood-$BloodVersion-windows-x86_64.zip"
 $BloodZipSha256 = '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb'
-$BloodSrcSha256 = 'ff48a88fd40369b6bd32fb25396b6c89f763043eb62c23afcadfb7f649eceabe'
+$BloodSrcSha256 = 'a0bab6068fda307123aa2ce5eca5e7498d35f0e601b476213996e84b2adbe3a7'
 
 $PinnedWgpuVersion = 'v29.0.1.1'
 $PinnedWgpuSha256  = '7e67d7445c42aeb85e30f88930fd8d7d83ee769e3390aeb1ada75ebf3cf78132'
