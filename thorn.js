@@ -9,7 +9,7 @@ if (!mac && thorn.platform !== "linux-amd64") throw new Error("bloodshot support
 const sysrootRelease = "https://github.com/anomalyco/bloodshot/releases/download/toolchain-0.0.16-6c2d55e2c"
 const sourceRelease = `https://github.com/anomalyco/bloodshot/releases/download/v${version}`
 const bloodVer = "0.0.26"
-const bloodSha = "7168f53d3e3d4a2ac3490bd14e2731b6888d8518"
+const bloodSha = "034e0546251b4e426ea93a44c0bfac3f3c0bc149"
 const toolchainUrl = `https://github.com/anomalyco/blood/releases/download/v${bloodVer}/blood-${bloodVer}-${mac ? "macos-arm64" : "linux-x86_64"}.tar.gz`
 const toolchainSha = mac
   ? "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028"
