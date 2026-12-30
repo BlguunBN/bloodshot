@@ -32,7 +32,7 @@ const bloodPkg = thorn.build({
   version: bloodVer,
   source: {
     url: `https://github.com/anomalyco/blood/archive/${bloodSha}.tar.gz`,
-    sha256: "e274a94805e8a1716d7463d76da7f505af37a2b4593c5059b2debd276f4b6645",
+    sha256: "ff48a88fd40369b6bd32fb25396b6c89f763043eb62c23afcadfb7f649eceabe",
     strip: 1,
   },
   script: String.raw`

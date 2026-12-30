@@ -154,8 +154,8 @@ jobs:
       - name: Cache pinned Blood 0.0.26 toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .toolchain/blood-0.0.26-7168f53d3
-          key: toolchain-0.0.26-7168f53d3-${{ runner.os }}
+          path: .toolchain/blood-0.0.26-034e05462
+          key: toolchain-0.0.26-034e05462-${{ runner.os }}
 
       - name: Install pinned Blood 0.0.26 toolchain and pkg/
         env:
@@ -163,7 +163,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/install-toolchain.sh
-          tc_dir="$GITHUB_WORKSPACE/.toolchain/blood-0.0.26-7168f53d3"
+          tc_dir="$GITHUB_WORKSPACE/.toolchain/blood-0.0.26-034e05462"
           test -x "$tc_dir/bin/blood"
           test -d "$GITHUB_WORKSPACE/pkg/ui/linux"
           # Blood 0.0.23+ requires BLOOD_CACHE_DIR outside the checkout and mode go-w.
@@ -343,8 +343,8 @@ jobs:
       - name: Cache pinned Blood 0.0.26 toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .toolchain/blood-0.0.26-7168f53d3
-          key: toolchain-0.0.26-7168f53d3-${{ runner.os }}
+          path: .toolchain/blood-0.0.26-034e05462
+          key: toolchain-0.0.26-034e05462-${{ runner.os }}
 
       - name: Install pinned Blood 0.0.26 toolchain and pkg/
         env:
