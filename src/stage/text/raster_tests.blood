@@ -132,3 +132,24 @@ priv fn test_bake_label(mut g: Geometry3D) -> Map3D needs { TextHost } fails { E
     img.draw_text("BAR", TextRasterOptions { size_px: 18.0, x_px: 8.0, y_px: 6.0 })?
     img.upload_srgb(mut g)?
 }
+
+test "text raster and animator reject sizes beyond the native run limit" {
+    provide { TextHost } {
+        let max_size = 65535.0f32 / ui.engine.RUN_SIZE_UNITS_PER_PT
+        let m = measure_raster_text("WW", TextRasterOptions { size_px: max_size })?
+        assert m.width_px > 0.0
+        let bad_raster = try {
+            let _ = measure_raster_text("WW", TextRasterOptions { size_px: 1024.0 })?
+            false
+        } catch {
+            Error { kind: ErrorKind.Verify, .. } => true
+            other => fail other
+        }
+        assert bad_raster
+        let bad_layout = try {
+            let _ = SfText {}.animator_layout("WW", TypeStyle { size_pt: 1024.0 })?
+            false
+        } catch { e => e is .InvalidMetrics }
+        assert bad_layout
+    }
+}
