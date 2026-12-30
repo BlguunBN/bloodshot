@@ -1,0 +1,739 @@
+/// Pure-Blood `CinemaGrade` post-processing pipeline on `gpu.Gpu` (Metal, Vulkan 1.3, `Gpu.Sim`).
+/// Mirrors `src/mac/cinema_mac.m` and `src/mac/hdr_mac.m` for both display-referred BGRA8 frames
+/// (`cinema_post_bgra`) and scene-linear RGBA32F/RGBA16F HDR plates (`cinema_post_linear`):
+///   - quarter-res 4x4 Karis bright-pass + separable paired-bilinear Gaussian core/tail (with
+///     optional eighth-res tail when `halation_spread` exceeds 32 qpx),
+///   - 7-level dual-Kawase HDR bloom pyramid (`bloom.blood`) + aperture diffraction spikes and
+///     16x16 specular-moment reduction for linear plates,
+///   - 9-level radiometric Moffat optical PSF (`bloom.blood`) for physical optical camera mode,
+///   - print-tooth bake, radial CA, ambient key, cosine-fourth vignette, AgX / AgX OCIO, release
+///     print, subtractive dye, print chemistry, monochrome & RGB dye grain, and TPDF dither.
+namespace bloodshot.gpu_rt
+
+priv const CINEMA_SLOTS: u64 = 42
+priv const CINEMA_GPU_BYTES: u64 = 192
+priv const CINEMA_BLUR_BYTES: u64 = 416
+priv const CINEMA_MAX_TAPS: u32 = 48
+priv const CINEMA_MAX_SIGMA_Q: f32 = 32.0
+
+/// Options for `cinema_post_linear` over a scene-linear RGBA32F plate.
+@derive(Copy)
+pub struct LinearGradeOptions {
+    pub grain_seed: u32 = 0
+    pub separated_star: bool = false
+    /// Quantize input plate to `Rgba16Float` before grading (matches macOS single-sample exposure plate).
+    pub half_plate: bool = true
+}
+
+priv struct PreparedCinema {
+    priv uniform: Vec<u8>
+    priv glow: bool
+    priv optical: bool
+    priv pyramid: bool
+    priv use_tooth: bool
+    priv need_aperture: bool
+    priv bloom_th: f32
+    priv bloom_knee: f32
+    priv hal_th: f32
+    priv hal_knee: f32
+    priv sigma_param: f32
+    priv stretch: f32
+    priv hal_spread: f32
+    priv opt_veil: f32
+    priv opt_wing: f32
+    priv opt_core: f32
+    priv qw: u32
+    priv qh: u32
+    priv separated_star: bool
+}
+
+priv fn halation_knee(raw: f32, linear: bool) -> (f32, f32) {
+    if !linear {
+        let th = srgb_to_linear(clamp_finite(raw, 0.0, 1.0))
+        return (std.f32.max(th, 1.0e-6), std.f32.max(th * 0.5, 1.0e-4))
+    }
+    let v = clamp_finite(raw, 0.0, 65504.0)
+    let base = if v <= 1.0 { srgb_to_linear(v) } else { v }
+    let u = clamp_finite((v - 0.65) / (1.25 - 0.65), 0.0, 1.0)
+    let t = u * u * (3.0 - 2.0 * u)
+    let knee_frac = 0.5 + (0.08 - 0.5) * t
+    let knee = std.f32.max(base * knee_frac, 1.0e-4)
+    (std.f32.max(base + knee * t, 1.0e-6), knee)
+}
+
+priv fn prepare_cinema(
+    params: [f32],
+    width: u32,
+    height: u32,
+    grain_seed: u32,
+    linear: bool,
+    separated_star: bool,
+) -> Option<PreparedCinema> {
+    let optical = linear && params[36] > 0.5
+    let opt_veil = if optical { clamp_finite(params[37], 0.0, 1.0) } else { 0.0 }
+    let opt_wing = clamp_finite(params[38], OPTICAL_WING_MIN, OPTICAL_WING_MAX)
+    let opt_core = clamp_finite(params[39], 0.0, 1.0)
+    let opt_ev = if optical { clamp_signed(params[40], -16.0, 16.0) } else { 0.0 }
+    let opt_curve = if optical { clamp_finite(params[41], 0.0, 1.0) } else { 0.0 }
+    let bloom = if optical { 0.0 } else { clamp_finite(params[2], 0.0, 4.0) }
+    let halation = if optical { 0.0 } else { clamp_finite(params[3], 0.0, 4.0) }
+    let ca = clamp_finite(params[4], 0.0, 64.0)
+    let vignette = clamp_finite(params[5], 0.0, 0.9)
+    let grain = clamp_finite(params[6], 0.0, 1.0)
+    let amb = clamp_finite(params[10], 0.0, 4.0)
+    let ar = clamp_finite(params[7], 0.0, 4.0) * amb
+    let ag = clamp_finite(params[8], 0.0, 4.0) * amb
+    let ab = clamp_finite(params[9], 0.0, 4.0) * amb
+    let tooth0 = clamp_finite(params[14], 0.0, 2.0)
+    let tooth = if tooth0 <= 0.001 { 0.0 } else { tooth0 }
+    let veil = if linear && !optical { clamp_finite(params[17], 0.0, 1.0) } else { 0.0 }
+    let coating = if linear && !optical { clamp_finite(params[18], 0.0, 1.0) } else { 0.0 }
+    let raw_star = if std.f32.is_finite(params[23]) { params[23] } else { -1.0 }
+    let star = if linear && !optical {
+        if raw_star >= 0.0 { clamp_finite(raw_star, 0.0, 4.0) } else { bloom }
+    } else {
+        0.0
+    }
+    let glow = bloom > 0.0 || halation > 0.0 || veil > 0.0 || coating > 0.0 || star > 0.0
+    let lit = ar > 0.0 || ag > 0.0 || ab > 0.0
+    if !linear && !glow && !lit && ca <= 0.0 && vignette <= 0.0 && grain <= 0.0 && tooth <= 0.0 {
+        return .None
+    }
+    let qw = (width + 3) / 4
+    let qh = (height + 3) / 4
+    let threshold = params[0]
+    let hdr_cut = linear && threshold > 1.0
+    let th = if hdr_cut { threshold } else { srgb_to_linear(clamp_finite(threshold, 0.0, 1.0)) }
+    let knee = std.f32.max(th * (if hdr_cut { 0.08 } else { 0.5 }), 1.0e-4)
+    let (hal_th, hal_knee) = if std.f32.is_finite(params[22]) && params[22] > 0.0 {
+        halation_knee(params[22], linear)
+    } else {
+        (0.0f32, 0.0f32)
+    }
+    let contrast = if linear && params[20] > 0.0 { clamp_finite(params[20], 0.25, 4.0) } else { 1.0 }
+    let agx_ocio = if linear && params[21] > 0.5 { 1.0f32 } else { 0.0f32 }
+    let radius = clamp_finite(params[13], 0.02, 16.0)
+    let pyr0 = if glow { clamp_finite(params[15], 0.0, 7.0) } else { 0.0 }
+    let pyr = if linear && glow { std.f32.max(1.0, pyr0) } else { pyr0 }
+    let bloom_th = if hdr_cut { th + knee } else { th }
+    let hal_spread = clamp_finite(params[33], 0.0, 1.0)
+    let vig_k2 = 1.0 / std.f32.sqrt(1.0 - vignette) - 1.0
+
+    let head: [f32; 24] = [
+        bloom_th, knee, bloom, halation,
+        ca, vig_k2, grain, tooth,
+        ar, ag, ab, 1.0 / (radius * radius),
+        clamp_finite(params[11], -4.0, 4.0),
+        clamp_finite(params[12], -4.0, 4.0),
+        width.to_f32() / height.to_f32(),
+        pyr,
+        if linear { clamp_finite(params[16], 0.0, 1.0) } else { 0.0 },
+        veil,
+        coating,
+        if linear { clamp_finite(params[19], 0.0, 1.0) } else { 0.0 },
+        contrast, agx_ocio, hal_th, star,
+    ]
+    let tail_f: [f32; 16] = [
+        clamp_finite(params[24], 0.0, 12.0),
+        clamp_finite(params[25], 0.0, 1.0),
+        if linear { clamp_finite(params[26], 0.0, 4.0) } else { 0.0 },
+        if linear { clamp_finite(params[27], 0.0, 6.0) } else { 0.0 },
+        if linear { clamp_signed(params[28], -0.25, 0.25) } else { 0.0 },
+        if linear { clamp_finite(params[29], 0.0, 0.15) } else { 0.0 },
+        if linear { clamp_signed(params[30], -1.0, 1.0) } else { 0.0 },
+        if linear { clamp_finite(params[31], 0.0, 0.6) } else { 0.0 },
+        if linear { clamp_signed(params[32], -1.0, 1.0) } else { 0.0 },
+        hal_spread,
+        if linear { clamp_finite(params[34], 0.0, 4.0) } else { 0.0 },
+        if linear { clamp_finite(params[35], 0.0, 0.05) } else { 0.0 },
+        if optical { 1.0 } else { 0.0 },
+        opt_veil,
+        opt_ev,
+        opt_curve,
+    ]
+    let b = std.bytes.Bytes.with_capacity(CINEMA_GPU_BYTES)
+    for x in head { b.push_u32_le(std.f32.to_bits(x)) }
+    b.push_u32_le(width)
+    b.push_u32_le(height)
+    b.push_u32_le(grain_seed)
+    b.push_u32_le(if linear { 1u32 } else { 0u32 })
+    b.push_u32_le(qw)
+    b.push_u32_le(qh)
+    b.push_u32_le(if separated_star { 1u32 } else { 0u32 })
+    b.push_u32_le(std.f32.to_bits(hal_knee))
+    for x in tail_f { b.push_u32_le(std.f32.to_bits(x)) }
+
+    let pyramid = !optical && pyr >= 1.0
+    .Some(PreparedCinema {
+        uniform: b.into_vec()
+        glow
+        optical
+        pyramid
+        use_tooth: tooth > 0.0
+        need_aperture: linear && pyramid && (star > 0.0 || veil > 0.0 || coating > 0.0)
+        bloom_th
+        bloom_knee: knee
+        hal_th
+        hal_knee
+        sigma_param: params[1]
+        stretch: if pyramid { pyr - 1.0 } else { 0.0 }
+        hal_spread
+        opt_veil
+        opt_wing
+        opt_core
+        qw
+        qh
+        separated_star
+    })
+}
+
+priv fn pack_cinema_blur(taps: GaussTaps, dx: f32, dy: f32, w: u32, h: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(CINEMA_BLUR_BYTES)
+    b.push_u32_le(std.f32.to_bits(dx))
+    b.push_u32_le(std.f32.to_bits(dy))
+    b.push_u32_le(std.f32.to_bits(taps.w0))
+    b.push_u32_le(std.f32.to_bits(taps.count.to_f32()))
+    b.push_u32_le(w)
+    b.push_u32_le(h)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    for i in 0..96 {
+        b.push_u32_le(std.f32.to_bits(taps.pairs[i]))
+    }
+    b.into_vec()
+}
+
+priv fn add_ns(acc: Option<u64>, add: Option<u64>) -> Option<u64> {
+    match (acc, add) {
+        (.Some(a), .Some(b)) => .Some(a + b)
+        (.Some(a), .None) => .Some(a)
+        (.None, .Some(b)) => .Some(b)
+        (.None, .None) => .None
+    }
+}
+
+priv fn run_aperture(
+    src: gpu.Texture,
+    src_w: u32,
+    src_h: u32,
+    stretch: f32,
+    separated_star: bool,
+    p_peaks: gpu.ComputePipeline,
+    p_blades: gpu.ComputePipeline,
+    p_moments: gpu.ComputePipeline,
+    mut dispatches: u32,
+) -> (gpu.Texture, gpu.Texture, Option<u64>) needs { gpu.Gpu } fails { gpu.Error } {
+    let hw = (src_w + 1) / 2
+    let hh = (src_h + 1) / 2
+    let cyl = if std.f32.is_finite(stretch) && stretch > 0.0 { stretch } else { 0.0 }
+    let psf_a = create_rw_texture(hw, hh, .Rgba16Float, false)?
+    let psf_b = create_rw_texture(hw, hh, .Rgba16Float, false) catch {
+        e => { gpu.Gpu.destroy_texture(move psf_a); fail e }
+    }
+    let mom_tex = create_rw_texture(1, 1, .Rgba32Float, false) catch {
+        e => { gpu.Gpu.destroy_texture(move psf_a); gpu.Gpu.destroy_texture(move psf_b); fail e }
+    }
+    let ubos: Vec<gpu.Buffer> = Vec.new_linear<gpu.Buffer>()
+    defer destroy_buffers(move ubos)
+    let groups: Vec<gpu.BindGroup> = Vec.new_linear<gpu.BindGroup>()
+    defer destroy_groups(move groups)
+    let mom_levels: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+    defer destroy_textures(move mom_levels)
+
+    let res: Result<(bool, Option<u64>), gpu.Error> = try {
+        let pki = ubos.len_linear()
+        ubos.push_linear(create_uniform_buffer(pack_u32s([if separated_star { 1u32 } else { 0u32 }, 0, 0, 0]).view_of())?)
+        groups.push_linear(bg_tex_storage_buf(src, psf_a, ubos[pki], 16)?)
+
+        let radius = std.f32.max(4.0, 42.0 * hh.to_f32() / 540.0)
+        let cur_is_b = false
+        let step: f32 = 1.0
+        let blade_count: u64 = 0
+        while step < 4.0 * radius {
+            let k_bytes = pack_f32s([
+                step,
+                std.f32.exp(-step / radius),
+                std.f32.exp(-step / (radius * (2.0 + cyl))),
+                0.0,
+            ])
+            let ui = ubos.len_linear()
+            ubos.push_linear(create_uniform_buffer(k_bytes.view_of())?)
+            let gb = if cur_is_b {
+                bg_tex_storage_buf(psf_b, psf_a, ubos[ui], 16)?
+            } else {
+                bg_tex_storage_buf(psf_a, psf_b, ubos[ui], 16)?
+            }
+            groups.push_linear(move gb)
+            cur_is_b = !cur_is_b
+            blade_count += 1
+            step *= 3.0
+        }
+
+        // 16x16 reduction pyramid down to 1x1 into mom_tex.
+        let mw_list: Vec<u32> = []
+        let mh_list: Vec<u32> = []
+        let cw = src_w
+        let ch = src_h
+        for _ in 0..5 {
+            cw = (cw + 15) / 16
+            ch = (ch + 15) / 16
+            mw_list.push(cw)
+            mh_list.push(ch)
+            if cw == 1 && ch == 1 { break }
+        }
+        let m_count = mw_list.len()
+        for i in 0..m_count {
+            if i + 1 < m_count {
+                mom_levels.push_linear(create_rw_texture(mw_list[i], mh_list[i], .Rgba32Float, false)?)
+            }
+        }
+        for i in 0..m_count {
+            let first_flag: u32 = if i > 0 { 0 } else if separated_star { 2 } else { 1 }
+            let ui = ubos.len_linear()
+            ubos.push_linear(create_uniform_buffer(pack_u32s([first_flag, 0, 0, 0]).view_of())?)
+            let gm = if i == 0 && m_count == 1 {
+                bg_tex_storage_buf(src, mom_tex, ubos[ui], 16)?
+            } else if i == 0 {
+                bg_tex_storage_buf(src, mom_levels[0], ubos[ui], 16)?
+            } else if i + 1 == m_count {
+                bg_tex_storage_buf(mom_levels[i - 1], mom_tex, ubos[ui], 16)?
+            } else {
+                bg_tex_storage_buf(mom_levels[i - 1], mom_levels[i], ubos[ui], 16)?
+            }
+            groups.push_linear(move gm)
+        }
+
+        let enc = gpu.Gpu.begin_encoder()?
+        let gi: u64 = 0
+        enc = run_one_dispatch(move enc, p_peaks, groups[gi], ceil_div_u32(hw, 16), ceil_div_u32(hh, 16))?
+        gi += 1
+        dispatches += 1
+        for _ in 0..blade_count {
+            enc = run_one_dispatch(move enc, p_blades, groups[gi], ceil_div_u32(hw, 16), ceil_div_u32(hh, 16))?
+            gi += 1
+            dispatches += 1
+        }
+        for i in 0..m_count {
+            enc = run_one_dispatch(move enc, p_moments, groups[gi], mw_list[i], mh_list[i])?
+            gi += 1
+            dispatches += 1
+        }
+        .Ok((cur_is_b, submit_and_wait(move enc)?))
+    } catch { e => .Err(e) }
+
+    match res {
+        .Ok((is_b, ns)) => {
+            if is_b {
+                gpu.Gpu.destroy_texture(move psf_a)
+                (psf_b, mom_tex, ns)
+            } else {
+                gpu.Gpu.destroy_texture(move psf_b)
+                (psf_a, mom_tex, ns)
+            }
+        }
+        .Err(e) => {
+            gpu.Gpu.destroy_texture(move psf_a)
+            gpu.Gpu.destroy_texture(move psf_b)
+            gpu.Gpu.destroy_texture(move mom_tex)
+            fail e
+        }
+    }
+}
+
+priv fn run_gaussian_bloom(
+    src: gpu.Texture,
+    prep: PreparedCinema,
+    uni_buf: gpu.Buffer,
+    samp: gpu.Sampler,
+    p_extract: gpu.ComputePipeline,
+    p_blur: gpu.ComputePipeline,
+    mut dispatches: u32,
+) -> (gpu.Texture, gpu.Texture, Option<u64>) needs { gpu.Gpu } fails { gpu.Error } {
+    let qw = prep.qw
+    let qh = prep.qh
+    let sigma = clamp_finite(prep.sigma_param * 0.25, 0.8, CINEMA_MAX_SIGMA_Q / 1.7320508)
+    let tail_sigma = if prep.hal_spread > 0.0 {
+        std.f32.min(sigma * 1.7320508 * (1.0 + prep.hal_spread), CINEMA_MAX_SIGMA_Q * 2.0)
+    } else {
+        sigma * 1.7320508
+    }
+    let eighth = tail_sigma > CINEMA_MAX_SIGMA_Q
+    let ew = (qw + 1) / 2
+    let eh = (qh + 1) / 2
+    let tw = if eighth { ew } else { qw }
+    let th = if eighth { eh } else { qh }
+
+    let qa = create_rw_texture(qw, qh, .Rgba16Float, false)?
+    let tail_out = create_rw_texture(tw, th, .Rgba16Float, false) catch {
+        e => { gpu.Gpu.destroy_texture(move qa); fail e }
+    }
+    let res: Result<Option<u64>, gpu.Error> = try {
+        let qb = create_rw_texture(qw, qh, .Rgba16Float, false)?
+        defer gpu.Gpu.destroy_texture(move qb)
+        let ea = create_rw_texture(tw, th, .Rgba16Float, false)?
+        defer gpu.Gpu.destroy_texture(move ea)
+
+        let core_taps = gauss_taps(sigma, CINEMA_MAX_TAPS)
+        let tail_taps = gauss_taps(if eighth { tail_sigma * 0.5 } else { tail_sigma }, CINEMA_MAX_TAPS)
+        let u_ch = create_uniform_buffer(pack_cinema_blur(core_taps, 1.0, 0.0, qw, qh).view_of())?
+        defer gpu.Gpu.destroy_buffer(move u_ch)
+        let u_cv = create_uniform_buffer(pack_cinema_blur(core_taps, 0.0, 1.0, qw, qh).view_of())?
+        defer gpu.Gpu.destroy_buffer(move u_cv)
+        let u_th = create_uniform_buffer(pack_cinema_blur(tail_taps, 1.0, 0.0, tw, th).view_of())?
+        defer gpu.Gpu.destroy_buffer(move u_th)
+        let u_tv = create_uniform_buffer(pack_cinema_blur(tail_taps, 0.0, 1.0, tw, th).view_of())?
+        defer gpu.Gpu.destroy_buffer(move u_tv)
+
+        let g_ext = bg_tex_storage_buf_samp(src, qa, uni_buf, CINEMA_GPU_BYTES, samp)?
+        defer gpu.Gpu.destroy_bind_group(move g_ext)
+        let g_ch = bg_tex_storage_buf_samp(qa, qb, u_ch, CINEMA_BLUR_BYTES, samp)?
+        defer gpu.Gpu.destroy_bind_group(move g_ch)
+        let g_cv = bg_tex_storage_buf_samp(qb, qa, u_cv, CINEMA_BLUR_BYTES, samp)?
+        defer gpu.Gpu.destroy_bind_group(move g_cv)
+        let g_th = bg_tex_storage_buf_samp(qa, ea, u_th, CINEMA_BLUR_BYTES, samp)?
+        defer gpu.Gpu.destroy_bind_group(move g_th)
+        let g_tv = bg_tex_storage_buf_samp(ea, tail_out, u_tv, CINEMA_BLUR_BYTES, samp)?
+        defer gpu.Gpu.destroy_bind_group(move g_tv)
+
+        let qgx = ceil_div_u32(qw, 16)
+        let qgy = ceil_div_u32(qh, 16)
+        let tgx = ceil_div_u32(tw, 16)
+        let tgy = ceil_div_u32(th, 16)
+        let enc = gpu.Gpu.begin_encoder()?
+        enc = run_one_dispatch(move enc, p_extract, g_ext, qgx, qgy)?
+        enc = run_one_dispatch(move enc, p_blur, g_ch, qgx, qgy)?
+        enc = run_one_dispatch(move enc, p_blur, g_cv, qgx, qgy)?
+        enc = run_one_dispatch(move enc, p_blur, g_th, tgx, tgy)?
+        enc = run_one_dispatch(move enc, p_blur, g_tv, tgx, tgy)?
+        dispatches += 5
+        .Ok(submit_and_wait(move enc)?)
+    } catch { e => .Err(e) }
+    match res {
+        .Ok(ns) => (qa, tail_out, ns)
+        .Err(e) => {
+            gpu.Gpu.destroy_texture(move qa)
+            gpu.Gpu.destroy_texture(move tail_out)
+            fail e
+        }
+    }
+}
+
+priv fn run_resolve(
+    src: gpu.Texture,
+    bloom_tex: gpu.Texture,
+    hal_tex: gpu.Texture,
+    ink_tex: gpu.Texture,
+    spikes_tex: gpu.Texture,
+    tooth_tex: gpu.Texture,
+    uni_buf: gpu.Buffer,
+    samp: gpu.Sampler,
+    p_resolve: gpu.ComputePipeline,
+    width: u32,
+    height: u32,
+    mut out_bgra: [u8],
+) -> Option<u64> needs { gpu.Gpu } fails { gpu.Error } {
+    let need = width.to_u64() * height.to_u64() * 4
+    let dst_buf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+        size: need
+        usage: gpu.BufferUsage.from_bits(gpu.BUF_STORAGE | gpu.BUF_COPY_SRC)
+        memory: .HostVisible
+    })?
+    defer gpu.Gpu.destroy_buffer(move dst_buf)
+
+    let bgb = gpu.Gpu.begin_bind_group()?
+    let br: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_texture(mut bgb, 0, src)?
+        gpu.Gpu.bind_texture(mut bgb, 1, bloom_tex)?
+        gpu.Gpu.bind_texture(mut bgb, 2, hal_tex)?
+        gpu.Gpu.bind_buffer(mut bgb, 3, dst_buf, 0, need)?
+        gpu.Gpu.bind_texture(mut bgb, 4, ink_tex)?
+        gpu.Gpu.bind_texture(mut bgb, 5, spikes_tex)?
+        gpu.Gpu.bind_texture(mut bgb, 6, tooth_tex)?
+        gpu.Gpu.bind_buffer(mut bgb, 7, uni_buf, 0, CINEMA_GPU_BYTES)?
+        gpu.Gpu.bind_sampler(mut bgb, 8, samp)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if br is .Err(e) { gpu.Gpu.discard_bind_group(move bgb); fail e }
+    let group = gpu.Gpu.build_bind_group(move bgb)?
+    defer gpu.Gpu.destroy_bind_group(move group)
+
+    let enc = gpu.Gpu.begin_encoder()?
+    let enc2 = run_one_dispatch(move enc, p_resolve, group, ceil_div_u32(width, 16), ceil_div_u32(height, 16))?
+    let ns = submit_and_wait(move enc2)?
+    let _ = gpu.Gpu.read_buffer(dst_buf, 0, mut out_bgra[0..need])?
+    ns
+}
+
+priv fn execute_cinema_on_texture(
+    src_bytes: [u8],
+    src_format: gpu.TextureFormat,
+    src_bpp: u32,
+    width: u32,
+    height: u32,
+    prep: PreparedCinema,
+    linear: bool,
+    mut out_bgra: [u8],
+) -> PassTiming needs { gpu.Gpu } fails { bloodshot.Error } {
+    let p_resolve = compile_kernel(.CinemaResolve)?
+    defer gpu.Gpu.destroy_compute_pipeline(move p_resolve)
+
+    let gaussian = !prep.optical && prep.glow && !prep.pyramid
+    let dispatches: u32 = 0
+    let total_ns: Option<u64> = .None
+
+    // Upload source texture and a 1x1 transparent zero ink texture.
+    let (src_tex, zero_tex, uni_buf, samp) = try {
+        let layout = make_row_layout(width, height, src_bpp)?
+        let stage = create_upload_staging(src_bytes, layout)?
+        defer gpu.Gpu.destroy_buffer(move stage)
+        let z_layout = make_row_layout(1, 1, 8)?
+        let stex = create_sampled_texture(width, height, src_format)?
+        let z_stage = create_upload_staging([0u8; 8], z_layout) catch {
+            e => { gpu.Gpu.destroy_texture(move stex); fail e }
+        }
+        defer gpu.Gpu.destroy_buffer(move z_stage)
+        let ztex = create_sampled_texture(1, 1, .Rgba16Float) catch {
+            e => { gpu.Gpu.destroy_texture(move stex); fail e }
+        }
+        let enc = gpu.Gpu.begin_encoder() catch {
+            e => { gpu.Gpu.destroy_texture(move stex); gpu.Gpu.destroy_texture(move ztex); fail e }
+        }
+        let ur: Result<(), gpu.Error> = try {
+            gpu.Gpu.copy_buf_to_tex(mut enc, stage, 0, layout, stex)?
+            gpu.Gpu.copy_buf_to_tex(mut enc, z_stage, 0, z_layout, ztex)?
+            gpu.Gpu.barrier(mut enc, .All)?
+            .Ok(())
+        } catch { e => .Err(e) }
+        if ur is .Err(e) {
+            gpu.Gpu.discard_encoder(move enc)
+            gpu.Gpu.destroy_texture(move stex)
+            gpu.Gpu.destroy_texture(move ztex)
+            fail e
+        }
+        let _ = submit_and_wait(move enc) catch {
+            e => { gpu.Gpu.destroy_texture(move stex); gpu.Gpu.destroy_texture(move ztex); fail e }
+        }
+        let ubuf = create_uniform_buffer(prep.uniform.view_of()) catch {
+            e => { gpu.Gpu.destroy_texture(move stex); gpu.Gpu.destroy_texture(move ztex); fail e }
+        }
+        let sm = create_linear_sampler() catch {
+            e => {
+                gpu.Gpu.destroy_buffer(move ubuf)
+                gpu.Gpu.destroy_texture(move stex)
+                gpu.Gpu.destroy_texture(move ztex)
+                fail e
+            }
+        }
+        (stex, ztex, ubuf, sm)
+    } catch {
+        e => fail gpu_error("cinema upload", e)
+    }
+    defer gpu.Gpu.destroy_texture(move src_tex)
+    defer gpu.Gpu.destroy_texture(move zero_tex)
+    defer gpu.Gpu.destroy_buffer(move uni_buf)
+    defer gpu.Gpu.destroy_sampler(move samp)
+
+    let tooth_tex = if prep.use_tooth {
+        let p_tooth = compile_kernel(.CinemaToothBake)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_tooth)
+        let (tt, tns) = try {
+            let t = create_rw_texture(width, height, .Rgba16Float, false)?
+            let tr: Result<Option<u64>, gpu.Error> = try {
+                let g = bg_storage_only(t)?
+                defer gpu.Gpu.destroy_bind_group(move g)
+                let enc = gpu.Gpu.begin_encoder()?
+                let enc2 = run_one_dispatch(move enc, p_tooth, g, ceil_div_u32(width, 16), ceil_div_u32(height, 16))?
+                .Ok(submit_and_wait(move enc2)?)
+            } catch { e => .Err(e) }
+            match tr {
+                .Ok(ns) => (t, ns)
+                .Err(e) => { gpu.Gpu.destroy_texture(move t); fail e }
+            }
+        } catch { e => fail gpu_error("cinema tooth bake", e) }
+        dispatches += 1
+        total_ns = add_ns(total_ns, tns)
+        t_some(move tt)
+    } else {
+        let empty: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+        empty
+    }
+    defer destroy_textures(move tooth_tex)
+
+    if prep.optical && prep.opt_veil > 0.0 && (width > 1 || height > 1) {
+        let p_down = compile_kernel(.PsfReduce)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_down)
+        let p_up = compile_kernel(.PsfExpand)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_up)
+        let rns = try {
+            let (psf, pns) = run_optical_psf(
+                src_tex, width, height,
+                OpticalPsfSpec { veiling: prep.opt_veil, wing_power: prep.opt_wing, core_weight: prep.opt_core },
+                p_down, p_up, mut dispatches,
+            )?
+            defer gpu.Gpu.destroy_texture(move psf)
+            total_ns = add_ns(total_ns, pns)
+            if prep.use_tooth {
+                run_resolve(src_tex, psf, zero_tex, zero_tex, zero_tex, tooth_tex[0], uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+            } else {
+                run_resolve(src_tex, psf, zero_tex, zero_tex, zero_tex, zero_tex, uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+            }
+        } catch { e => fail gpu_error("cinema optical", e) }
+        dispatches += 1
+        total_ns = add_ns(total_ns, rns)
+    } else if prep.pyramid {
+        let p_ext = compile_kernel(.BloomExtract)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_ext)
+        let p_red = compile_kernel(.BloomReduce)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_red)
+        let p_exp = compile_kernel(.BloomExpand)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_exp)
+        let bspec = BloomSpec {
+            threshold: prep.bloom_th
+            knee: prep.bloom_knee
+            hal_threshold: prep.hal_th
+            hal_knee: prep.hal_knee
+            sigma: clamp_finite(prep.sigma_param, 0.0, 256.0)
+            stretch: prep.stretch
+            hal_spread: prep.hal_spread
+            linear
+        }
+        let (btex, _, _, bns) = run_bloom_pyramid(
+            src_tex, width, height, bspec, samp, p_ext, p_red, p_exp, mut dispatches,
+        ) catch { e => fail gpu_error("cinema bloom pyramid", e) }
+        defer gpu.Gpu.destroy_texture(move btex)
+        total_ns = add_ns(total_ns, bns)
+
+        if prep.need_aperture {
+            let p_pk = compile_kernel(.AperturePeaks)?
+            defer gpu.Gpu.destroy_compute_pipeline(move p_pk)
+            let p_bl = compile_kernel(.ApertureBlades)?
+            defer gpu.Gpu.destroy_compute_pipeline(move p_bl)
+            let p_mm = compile_kernel(.ApertureMoments)?
+            defer gpu.Gpu.destroy_compute_pipeline(move p_mm)
+            let rns = try {
+                let (spikes, mom, ans) = run_aperture(
+                    src_tex, width, height, prep.stretch, prep.separated_star,
+                    p_pk, p_bl, p_mm, mut dispatches,
+                )?
+                defer gpu.Gpu.destroy_texture(move spikes)
+                defer gpu.Gpu.destroy_texture(move mom)
+                total_ns = add_ns(total_ns, ans)
+                if prep.use_tooth {
+                    run_resolve(src_tex, btex, mom, zero_tex, spikes, tooth_tex[0], uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+                } else {
+                    run_resolve(src_tex, btex, mom, zero_tex, spikes, zero_tex, uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+                }
+            } catch { e => fail gpu_error("cinema aperture/resolve", e) }
+            dispatches += 1
+            total_ns = add_ns(total_ns, rns)
+        } else {
+            let rns = try {
+                if prep.use_tooth {
+                    run_resolve(src_tex, btex, zero_tex, zero_tex, zero_tex, tooth_tex[0], uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+                } else {
+                    run_resolve(src_tex, btex, zero_tex, zero_tex, zero_tex, zero_tex, uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+                }
+            } catch { e => fail gpu_error("cinema resolve", e) }
+            dispatches += 1
+            total_ns = add_ns(total_ns, rns)
+        }
+    } else if gaussian {
+        let p_ext = compile_kernel(.CinemaExtract)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_ext)
+        let p_blur = compile_kernel(.CinemaBlur)?
+        defer gpu.Gpu.destroy_compute_pipeline(move p_blur)
+        let rns = try {
+            let (qa, tail, gns) = run_gaussian_bloom(src_tex, prep, uni_buf, samp, p_ext, p_blur, mut dispatches)?
+            defer gpu.Gpu.destroy_texture(move qa)
+            defer gpu.Gpu.destroy_texture(move tail)
+            total_ns = add_ns(total_ns, gns)
+            if prep.use_tooth {
+                run_resolve(src_tex, qa, tail, zero_tex, zero_tex, tooth_tex[0], uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+            } else {
+                run_resolve(src_tex, qa, tail, zero_tex, zero_tex, zero_tex, uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+            }
+        } catch { e => fail gpu_error("cinema gaussian/resolve", e) }
+        dispatches += 1
+        total_ns = add_ns(total_ns, rns)
+    } else {
+        let rns = try {
+            if prep.use_tooth {
+                run_resolve(src_tex, src_tex, zero_tex, zero_tex, zero_tex, tooth_tex[0], uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+            } else {
+                run_resolve(src_tex, src_tex, zero_tex, zero_tex, zero_tex, zero_tex, uni_buf, samp, p_resolve, width, height, mut out_bgra)?
+            }
+        } catch { e => fail gpu_error("cinema resolve", e) }
+        dispatches += 1
+        total_ns = add_ns(total_ns, rns)
+    }
+
+    PassTiming { gpu_ns: total_ns, dispatches }
+}
+
+priv fn t_some(move t: gpu.Texture) -> Vec<gpu.Texture> {
+    let v: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+    v.push_linear(move t)
+    v
+}
+
+/// Grades a tight display-referred BGRA8 frame (`width x height`) in place using the 42-float
+/// `CinemaGrade.gpu_params` block. A no-op grade leaves every byte untouched.
+pub fn cinema_post_bgra(
+    mut bgra: [u8], width: u32, height: u32, params: [f32], grain_seed: u32,
+) -> PassTiming needs { gpu.Gpu } fails { bloodshot.Error } {
+    if width == 0 || height == 0 { return PassTiming {} }
+    if width > 16384 || height > 16384 {
+        fail host_error("CinemaGrade frame dimensions exceed 16384")
+    }
+    let need = width.to_u64() * height.to_u64() * 4
+    if bgra.len() < need {
+        fail host_error("CinemaGrade BGRA slice shorter than width * height * 4")
+    }
+    if params.len() != CINEMA_SLOTS {
+        fail host_error("CinemaGrade params slice must be 42 floats")
+    }
+    let .Some(prep) = prepare_cinema(params, width, height, grain_seed, false, false) else {
+        return PassTiming {}
+    }
+    let src_copy = bgra[0..need].to_vec()
+    execute_cinema_on_texture(src_copy.view_of(), .Bgra8UnormSrgb, 4, width, height, prep, false, mut bgra)?
+}
+
+/// Convenience wrapper matching `bloodshot.cinema_apply`, backed by `gpu.Gpu`.
+pub fn cinema_apply(
+    g: bloodshot.gpu.CinemaGrade, mut bgra: [u8], width: u32, height: u32,
+) -> PassTiming needs { gpu.Gpu } fails { bloodshot.Error } {
+    if !g.enabled() { return PassTiming {} }
+    let params = g.gpu_params(height.to_f32())
+    cinema_post_bgra(mut bgra, width, height, params, g.grain_seed)?
+}
+
+/// Grades a tight scene-linear RGBA32F plate (`width x height`, e.g. from `trace_size` or an EXR
+/// negative) through the full HDR bloom/aperture/optical-PSF + AgX/OCIO `CinemaGrade` pipeline,
+/// returning a tight BGRA8 frame.
+pub fn cinema_post_linear(
+    rgba: [f32], width: u32, height: u32, params: [f32], options: LinearGradeOptions,
+) -> (Vec<u8>, PassTiming) needs { gpu.Gpu } fails { bloodshot.Error } {
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        fail host_error("cinema_post_linear: dimensions must be in 1..=16384")
+    }
+    let need_f = width.to_u64() * height.to_u64() * 4
+    if rgba.len() != need_f {
+        fail host_error("cinema_post_linear: expected $need_f floats, got ${rgba.len()}")
+    }
+    if params.len() != CINEMA_SLOTS {
+        fail host_error("CinemaGrade params slice must be 42 floats")
+    }
+    let .Some(prep) = prepare_cinema(params, width, height, options.grain_seed, true, options.separated_star) else {
+        fail host_error("cinema_post_linear: failed to prepare linear grade")
+    }
+    let out = Vec.filled<u8>(need_f, 0u8)
+    let timing = if options.half_plate {
+        let bytes = pack_f32_to_f16_bytes(rgba)
+        execute_cinema_on_texture(bytes.view_of(), .Rgba16Float, 8, width, height, prep, true, mut out.items.slice_mut(0, need_f))?
+    } else {
+        let bytes = pack_f32s(rgba)
+        execute_cinema_on_texture(bytes.view_of(), .Rgba32Float, 16, width, height, prep, true, mut out.items.slice_mut(0, need_f))?
+    }
+    (out, timing)
+}

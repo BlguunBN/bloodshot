@@ -1,0 +1,238 @@
+/// Live hardware parity tests comparing pure-Blood `bloodshot.gpu_rt` (on `gpu_runtime.Metal` on
+/// macOS and `gpu_runtime.Vulkan` on Linux) against Bloodshot's existing native `Host` passes
+/// and CPU reference particle evaluator.
+namespace bloodshot
+
+priv extern service GpuRtOpticsRef {
+    fn linear(mut rgba: [f32], w: u32, h: u32, params: [f32]) -> u64 = "bloodshot_optics_linear"
+}
+
+@derive(Copy)
+priv struct ParityDiff {
+    priv mae: f64
+    priv psnr: f64
+    priv max_diff: u32
+}
+
+priv fn compare_bgra(a: [u8], b: [u8]) -> ParityDiff {
+    let n = a.len()
+    let sum_abs: f64 = 0.0
+    let sum_sq: f64 = 0.0
+    let max_d: u32 = 0
+    for i in 0..n {
+        let ai = a[i].to_i32()
+        let bi = b[i].to_i32()
+        let d = (if ai >= bi { ai - bi } else { bi - ai }).to_u32()
+        if d > max_d { max_d = d }
+        let df = d.to_f64()
+        sum_abs += df
+        sum_sq += df * df
+    }
+    let mae = sum_abs / n.to_f64()
+    let mse = sum_sq / n.to_f64()
+    let psnr = if mse == 0.0 { 999.0 } else { 10.0 * std.f64.log2((255.0 * 255.0) / mse) / std.f64.log2(10.0) }
+    ParityDiff { mae, psnr, max_diff: max_d }
+}
+
+priv fn make_test_pattern(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+            let u = x.to_f32() / w.to_f32()
+            let v = y.to_f32() / h.to_f32()
+            let r = (u * 180.0 + 12.0).to_u8()
+            let g = (v * 140.0 + 18.0).to_u8()
+            let b = ((1.0 - u) * 120.0 + 24.0).to_u8()
+            // Bright white and crimson bars to trigger bloom, halation, and CA.
+            let dx = x.to_i32() - (w / 2).to_i32()
+            let dy = y.to_i32() - (h / 2).to_i32()
+            if dx * dx + dy * dy < 144 {
+                out[i] = 255u8; out[i + 1] = 255u8; out[i + 2] = 255u8; out[i + 3] = 255u8
+            } else if x > w / 5 && x < w / 5 + 10 && y > h / 4 && y < (3 * h) / 4 {
+                out[i] = 42u8; out[i + 1] = 42u8; out[i + 2] = 255u8; out[i + 3] = 255u8
+            } else if x > (3 * w) / 4 && x < (3 * w) / 4 + 8 && y > h / 6 && y < (5 * h) / 6 {
+                out[i] = 255u8; out[i + 1] = 220u8; out[i + 2] = 180u8; out[i + 3] = 255u8
+            } else {
+                out[i] = b; out[i + 1] = g; out[i + 2] = r; out[i + 3] = 255u8
+            }
+        }
+    }
+    out
+}
+
+priv fn make_overlay_layer(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            if x >= w / 4 && x < (3 * w) / 4 && y >= h / 4 && y < (3 * h) / 4 {
+                let i = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+                let a: u8 = 180u8
+                out[i] = 90u8
+                out[i + 1] = 140u8
+                out[i + 2] = 175u8
+                out[i + 3] = a
+            }
+        }
+    }
+    out
+}
+
+priv fn run_native_parity(is_mac: bool) needs { gpu.Gpu, Host, GpuRtOpticsRef, std.sys.Stdio } fails { Error } {
+    let w: u32 = 320
+    let h: u32 = 180
+    let n = w.to_u64() * h.to_u64() * 4
+    let base = make_test_pattern(w, h)
+    let backend = std.text.show(bloodshot.gpu_rt.active_backend())
+
+    // 1. CinemaGrade display presets: apple_dark, crimson_halation, pyramid+anamorphic, editorial_print.
+    let grades: [(str, bloodshot.gpu.CinemaGrade); 4] = [
+        ("apple_dark", bloodshot.gpu.CinemaGrade.apple_dark()),
+        ("crimson_halation", bloodshot.gpu.CinemaGrade.crimson_halation()),
+        ("pyramid_anamorphic", bloodshot.gpu.CinemaGrade {
+            bloom_threshold: 0.45, bloom_intensity: 0.45, halation_intensity: 0.35,
+            bloom_radius_px: 20.0, pyramid_bloom: true, anamorphic_stretch: 1.5,
+            ca_px: 2.0, vignette: 0.25, grain: 0.025, grain_seed: 42,
+        }),
+        ("editorial_print", bloodshot.gpu.CinemaGrade.editorial_print()),
+    ]
+    for (name, g) in grades {
+        let ref_px = base.clone()
+        let got_px = base.clone()
+        cinema_apply(g, mut ref_px.items.slice_mut(0, n), w, h)?
+        let ref_ns = Host.cinema_last_gpu_ns()
+        let t = bloodshot.gpu_rt.cinema_apply(g, mut got_px.items.slice_mut(0, n), w, h)?
+        let d = compare_bgra(ref_px.view_of(), got_px.view_of())
+        let got_ns = t.gpu_ns ?? 0u64
+        std.sys.Stdio.eprintln("parity[$backend] cinema/$name: psnr=${d.psnr} dB mae=${d.mae} max=${d.max_diff} ref_ns=$ref_ns rt_ns=$got_ns dispatches=${t.dispatches}")
+        if is_mac {
+            assert d.max_diff <= 2 && d.psnr >= 50.0
+        } else {
+            // Linux baseline is CPU C (no print tooth in some paths, float32 rounding); check strong parity.
+            assert d.psnr >= 35.0
+        }
+    }
+
+    // 2. Optical PSF (bloodshot_optics_linear) — even and odd dimensions.
+    let ow: u32 = 128
+    let oh: u32 = 72
+    let on = ow.to_u64() * oh.to_u64() * 4
+    let o_ref = Vec.filled<f32>(on, 0.05)
+    let center = ((oh / 2).to_u64() * ow.to_u64() + (ow / 2).to_u64()) * 4
+    o_ref[center] = 100.0; o_ref[center + 1] = 80.0; o_ref[center + 2] = 60.0; o_ref[center + 3] = 1.0
+    let o_got = o_ref.clone()
+    let og = bloodshot.gpu.CinemaGrade { veiling_fraction: 0.25, wing_power: 1.5, core_weight: 0.35 }
+    let op = og.gpu_params(oh.to_f32())
+    assert GpuRtOpticsRef.linear(mut o_ref.items.slice_mut(0, on), ow, oh, op) == 1
+    let ot = bloodshot.gpu_rt.optics_linear(
+        mut o_got.items.slice_mut(0, on), ow, oh,
+        bloodshot.gpu_rt.OpticalPsfSpec { veiling: 0.25, wing_power: 1.5, core_weight: 0.35 },
+    )?
+    let o_max: f32 = 0.0
+    let o_sum: f64 = 0.0
+    for i in 0..on {
+        if (i % 4) == 3 { continue }
+        let df = std.f32.abs(o_ref[i] - o_got[i])
+        if df > o_max { o_max = df }
+        o_sum += df.to_f64()
+    }
+    let o_mae = o_sum / (ow.to_u64() * oh.to_u64() * 3).to_f64()
+    std.sys.Stdio.eprintln("parity[$backend] optics_linear/128x72: mae=$o_mae max=$o_max rt_ns=${ot.gpu_ns ?? 0u64} dispatches=${ot.dispatches}")
+    assert o_max < 0.01
+
+    // 3. Layer compositor: all 9 blend modes + rotated/scaled/blurred.
+    let lay = make_overlay_layer(w, h)
+    let modes: [bloodshot.gpu.LayerBlend; 9] = [
+        .Normal, .Multiply, .Screen, .Overlay, .Add, .Difference, .SoftLight, .Darken, .Lighten,
+    ]
+    for mode in modes {
+        let r_dst = base.clone()
+        let g_dst = base.clone()
+        let xf = bloodshot.gpu.LayerTransform.identity().blended(mode).faded(0.7)
+        layer_composite(xf, mut r_dst.items.slice_mut(0, n), lay.view_of(), w, h, 1.0)?
+        let lt = bloodshot.gpu_rt.layer_composite(xf, mut g_dst.items.slice_mut(0, n), lay.view_of(), w, h, 1.0)?
+        let d = compare_bgra(r_dst.view_of(), g_dst.view_of())
+        std.sys.Stdio.eprintln("parity[$backend] layer/blend: psnr=${d.psnr} dB mae=${d.mae} max=${d.max_diff} rt_ns=${lt.gpu_ns ?? 0u64}")
+        assert d.max_diff <= 2
+    }
+    let r_blur = base.clone()
+    let g_blur = base.clone()
+    let xfb = bloodshot.gpu.LayerTransform.about(160.0, 90.0).rotated(12.0).scaled(0.85).moved(3.5, -2.25).blurred(6.0).faded(0.8)
+    layer_composite(xfb, mut r_blur.items.slice_mut(0, n), lay.view_of(), w, h, 1.0)?
+    let lbt = bloodshot.gpu_rt.layer_composite(xfb, mut g_blur.items.slice_mut(0, n), lay.view_of(), w, h, 1.0)?
+    let db = compare_bgra(r_blur.view_of(), g_blur.view_of())
+    std.sys.Stdio.eprintln("parity[$backend] layer/rot_scale_blur: psnr=${db.psnr} dB mae=${db.mae} max=${db.max_diff} rt_ns=${lbt.gpu_ns ?? 0u64}")
+    assert db.psnr >= 45.0
+
+    // 4. Deterministic GPU particle evaluator (analytic + forced with floor bounce & friction) vs CPU.
+    let forces = ParticleForces { count: 2 }
+    particle_forces_set_plane(mut forces, ParticleForcePlane { nx: 0.0, ny: -1.0, d: -120.0 })
+    particle_forces_set_stop(mut forces, 0, 0, ParticleForceField {
+        gravity_y: 220.0, wind_x: 35.0, drag: 0.15, bounce_damping: 0.3, friction: 0.4,
+    })
+    particle_forces_set_stop(mut forces, 1, ms(400), ParticleForceField {
+        gravity_y: 180.0, wind_x: -50.0, drag: 0.25, bounce_damping: 0.25, friction: 0.5,
+    })
+    let sys = ParticleSystem {
+        seed: 0x1234_5678_9abc_def0u64
+        burst: 128
+        rate: 200
+        life_ns: ms(2000)
+        speed: 90.0
+        speed_random: 0.4
+        origin: ParticleVec3 { x: 160.0, y: 40.0 }
+        size: ParticleCurve.flat(4.0)
+        shape: .Box { half: ParticleVec3 { x: 20.0, y: 10.0 } }
+    }
+    let stage = Stage.new(CompiledTimeline.empty(NS_PER_S))
+    stage.particles(sys, ms(750), ParticleStyle { forces: forces.clone(), streak_s: 0.05 })
+    stage.particle_queue.prepare()?
+    let job = stage.particle_queue.jobs[0]
+    let pkt = job.gpu_packet()
+    let (gpu_insts, pt) = bloodshot.gpu_rt.eval_particles_gpu(pkt, 0.05)?
+    assert gpu_insts.len() == job.count
+    let max_pos_err: f32 = 0.0
+    let max_vel_err: f32 = 0.0
+    let max_col_err: f32 = 0.0
+    for i in 0..job.count {
+        let cpu_p = std.buf.get<ParticleInst>(stage.particle_queue.instances, job.offset + i)
+        let gpu_p = gpu_insts[i]
+        let cp = std.simd.f32x4.to_array(cpu_p.position_size)
+        let gp = std.simd.f32x4.to_array(gpu_p.position_size)
+        let cv = std.simd.f32x4.to_array(cpu_p.velocity_rotation)
+        let gv = std.simd.f32x4.to_array(gpu_p.velocity_rotation)
+        let cc = std.simd.f32x4.to_array(cpu_p.rgba)
+        let gc = std.simd.f32x4.to_array(gpu_p.rgba)
+        max_pos_err = std.f32.max(max_pos_err, std.f32.max(std.f32.abs(cp[0] - gp[0]), std.f32.abs(cp[1] - gp[1])))
+        max_vel_err = std.f32.max(max_vel_err, std.f32.max(std.f32.abs(cv[0] - gv[0]), std.f32.abs(cv[1] - gv[1])))
+        for c in 0..4 {
+            max_col_err = std.f32.max(max_col_err, std.f32.abs(cc[c] - gc[c]))
+        }
+    }
+    std.sys.Stdio.eprintln("parity[$backend] particles/forced(${job.count}): max_pos=$max_pos_err max_vel=$max_vel_err max_col=$max_col_err rt_ns=${pt.gpu_ns ?? 0u64}")
+    assert max_pos_err < 0.005 && max_vel_err < 0.01 && max_col_err < 0.001
+}
+
+@tag("gpu")
+@target(os: "macos")
+test "gpu_rt.metal: parity against native Metal Host and CPU particles" {
+    let ok = provide { gpu_runtime.MetalSys } { gpu_runtime.is_metal_device_available() }
+    if !ok { return }
+    provide { std.sys.SystemStdio, Host, GpuRtOpticsRef, gpu_runtime.Metal } {
+        run_native_parity(true)?
+    }
+}
+
+@tag("gpu")
+@target(os: "linux")
+test "gpu_rt.vulkan: parity against native Linux Host and CPU particles" {
+    let ok = provide { std.Unsafe } {
+        provide { gpu_runtime.VkSys } { gpu_runtime.is_vulkan_available() }
+    }
+    if !ok { return }
+    provide { std.Unsafe } {
+        provide { std.sys.SystemStdio, Host, GpuRtOpticsRef, gpu_runtime.Vulkan } {
+            run_native_parity(false)?
+        }
+    }
+}

@@ -1,0 +1,256 @@
+/// Standalone end-to-end parity & benchmark tool for `bloodshot.gpu_rt`.
+/// Grades a scene-linear EXR negative (e.g. `celadon --negative`) and a synthetic/display suite
+/// through both the active native `gpu_runtime` provider (Metal on macOS, Vulkan 1.3 on Linux)
+/// and Bloodshot's existing `Host` baseline, writing PNGs and printing PSNR/MAE + GPU timings.
+///
+/// Usage:
+///   gpu_runtime_proof --out <dir> [--exr <celadon_f0.exr>] [--iters <n>]
+namespace bloodshot.gpu_runtime_proof
+
+priv fn bgra_to_rgba(bgra: [u8]) -> Vec<u8> {
+    let out = Vec.filled<u8>(bgra.len(), 0u8)
+    let n = bgra.len() / 4
+    for i in 0..n {
+        let at = i * 4
+        out[at] = bgra[at + 2]
+        out[at + 1] = bgra[at + 1]
+        out[at + 2] = bgra[at]
+        out[at + 3] = bgra[at + 3]
+    }
+    out
+}
+
+priv fn write_bgra_as_png(path: str, w: u32, h: u32, bgra: [u8]) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let rgba = bgra_to_rgba(bgra)
+    let png = bloodshot.measure.encode_png_rgba(w, h, rgba.view_of())
+    std.sys.Fs.write(path, png) catch {
+        e => fail bloodshot.err(bloodshot.ErrorKind.Io, "write $path failed: ${e.kind.message()}")
+    }
+}
+
+priv fn metrics_str(a: [u8], b: [u8]) -> str {
+    let n = a.len()
+    let sum_abs: f64 = 0.0
+    let sum_sq: f64 = 0.0
+    let max_d: u32 = 0
+    for i in 0..n {
+        let ai = a[i].to_i32()
+        let bi = b[i].to_i32()
+        let d = (if ai >= bi { ai - bi } else { bi - ai }).to_u32()
+        if d > max_d { max_d = d }
+        let df = d.to_f64()
+        sum_abs += df
+        sum_sq += df * df
+    }
+    let mae = sum_abs / n.to_f64()
+    let mse = sum_sq / n.to_f64()
+    let psnr = if mse == 0.0 { 999.0 } else { 10.0 * std.f64.log2((255.0 * 255.0) / mse) / std.f64.log2(10.0) }
+    "psnr=$psnr mae=$mae max=$max_d"
+}
+
+priv fn make_display_scene(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+            let u = x.to_f32() / w.to_f32()
+            let v = y.to_f32() / h.to_f32()
+            let r = (10.0 + 36.0 * u).to_u8()
+            let g = (12.0 + 28.0 * v).to_u8()
+            let b = (18.0 + 44.0 * (1.0 - u)).to_u8()
+            let dx = x.to_f32() - w.to_f32() * 0.5
+            let dy = y.to_f32() - h.to_f32() * 0.45
+            let d1 = dx * dx + dy * dy
+            let dx2 = x.to_f32() - w.to_f32() * 0.25
+            let dy2 = y.to_f32() - h.to_f32() * 0.55
+            let d2 = dx2 * dx2 + dy2 * dy2
+            if d1 < 28.0 * 28.0 {
+                out[i] = 245u8; out[i + 1] = 250u8; out[i + 2] = 255u8; out[i + 3] = 255u8
+            } else if d2 < 20.0 * 20.0 {
+                out[i] = 42u8; out[i + 1] = 42u8; out[i + 2] = 255u8; out[i + 3] = 255u8
+            } else if x > (w * 7) / 10 && x < (w * 7) / 10 + 18 && y > h / 4 && y < (h * 3) / 4 {
+                out[i] = 255u8; out[i + 1] = 200u8; out[i + 2] = 120u8; out[i + 3] = 255u8
+            } else {
+                out[i] = b; out[i + 1] = g; out[i + 2] = r; out[i + 3] = 255u8
+            }
+        }
+    }
+    out
+}
+
+priv fn make_card_layer(w: u32, h: u32) -> Vec<u8> {
+    let out = Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            if x >= w / 3 && x < (2 * w) / 3 && y >= (h * 3) / 5 && y < (h * 4) / 5 {
+                let i = (y.to_u64() * w.to_u64() + x.to_u64()) * 4
+                out[i] = 190u8; out[i + 1] = 120u8; out[i + 2] = 60u8; out[i + 3] = 200u8
+            }
+        }
+    }
+    out
+}
+
+priv fn run_proof(args: Vec<str>) needs {
+    gpu.Gpu, bloodshot.Host, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+} fails { bloodshot.Error } {
+    let out_dir = "target/gpu-runtime-proof"
+    let exr_path: Option<str> = .None
+    let iters: u32 = 3
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--out" && i + 1 < args.len() {
+            out_dir = args[i + 1].clone()
+            i += 2
+        } else if args[i] == "--exr" && i + 1 < args.len() {
+            exr_path = .Some(args[i + 1].clone())
+            i += 2
+        } else if args[i] == "--iters" && i + 1 < args.len() {
+            let v = std.num.parse_u64(args[i + 1]) catch {
+                std.Malformed { .. } => fail bloodshot.err(bloodshot.ErrorKind.Cli, "invalid --iters value")
+                std.Overflow => fail bloodshot.err(bloodshot.ErrorKind.Cli, "--iters overflow")
+            }
+            iters = if v == 0 { 1 } else { v.to_u32() }
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    std.sys.Fs.make_dir_all(out_dir) catch {
+        e => fail bloodshot.err(bloodshot.ErrorKind.Io, "mkdir $out_dir failed: ${e.kind.message()}")
+    }
+    let backend = std.text.show(bloodshot.gpu_rt.active_backend())
+    std.sys.Stdio.eprintln("proof: backend=$backend out=$out_dir iters=$iters")
+
+    // 1. Display-referred 960x540 CinemaGrade (pyramid bloom + anamorphic + halation + CA + vignette + grain + tooth).
+    let w: u32 = 960
+    let h: u32 = 540
+    let n = w.to_u64() * h.to_u64() * 4
+    let base = make_display_scene(w, h)
+    let card = make_card_layer(w, h)
+    let xf = bloodshot.gpu.LayerTransform.about(480.0, 360.0).rotated(-7.5).scaled(0.95).blurred(6.0).blended(.Screen).faded(0.85)
+    let comp_ref = base.clone()
+    let comp_rt = base.clone()
+    bloodshot.layer_composite(xf, mut comp_ref.items.slice_mut(0, n), card.view_of(), w, h, 1.0)?
+    let lt = bloodshot.gpu_rt.layer_composite(xf, mut comp_rt.items.slice_mut(0, n), card.view_of(), w, h, 1.0)?
+    std.sys.Stdio.eprintln("proof[$backend] layer_960x540: ${metrics_str(comp_ref.view_of(), comp_rt.view_of())} rt_gpu_ns=${lt.gpu_ns ?? 0u64} dispatches=${lt.dispatches}")
+    write_bgra_as_png(std.path.join(out_dir, "layer_ref.png"), w, h, comp_ref.view_of())?
+    write_bgra_as_png(std.path.join(out_dir, "layer_rt.png"), w, h, comp_rt.view_of())?
+
+    let grade_pyr = bloodshot.gpu.CinemaGrade {
+        bloom_threshold: 0.42, bloom_intensity: 0.55, halation_intensity: 0.40,
+        bloom_radius_px: 28.0, pyramid_bloom: true, anamorphic_stretch: 1.8,
+        ca_px: 2.5, vignette: 0.30, grain: 0.025, grain_seed: 77,
+    }
+    let pyr_ref = comp_ref.clone()
+    let t_ref0 = std.sys.Clock.now()
+    bloodshot.cinema_apply(grade_pyr, mut pyr_ref.items.slice_mut(0, n), w, h)?
+    let ref_wall_ns = std.sys.Clock.now() - t_ref0
+    let ref_gpu_ns = bloodshot.Host.cinema_last_gpu_ns()
+
+    let pyr_rt = comp_rt.clone()
+    let best_ns: u64 = std.u64.MAX
+    let last_disp: u32 = 0
+    for _ in 0..iters {
+        pyr_rt = comp_rt.clone()
+        let pt = bloodshot.gpu_rt.cinema_apply(grade_pyr, mut pyr_rt.items.slice_mut(0, n), w, h)?
+        last_disp = pt.dispatches
+        let gns = pt.gpu_ns ?? 0u64
+        if gns > 0 && gns < best_ns { best_ns = gns }
+    }
+    if best_ns == std.u64.MAX { best_ns = 0 }
+    std.sys.Stdio.eprintln("proof[$backend] cinema_pyramid_960x540: ${metrics_str(pyr_ref.view_of(), pyr_rt.view_of())} ref_gpu_ns=$ref_gpu_ns ref_wall_ns=$ref_wall_ns rt_best_gpu_ns=$best_ns dispatches=$last_disp")
+    write_bgra_as_png(std.path.join(out_dir, "cinema_pyramid_ref.png"), w, h, pyr_ref.view_of())?
+    write_bgra_as_png(std.path.join(out_dir, "cinema_pyramid_rt.png"), w, h, pyr_rt.view_of())?
+
+    // 2. Display-referred 960x540 apple_dark (Gaussian bloom, same preset as copper_relay).
+    let ad = bloodshot.gpu.CinemaGrade.apple_dark()
+    let ad_ref = base.clone()
+    let ad_rt = base.clone()
+    bloodshot.cinema_apply(ad, mut ad_ref.items.slice_mut(0, n), w, h)?
+    let ad_ref_ns = bloodshot.Host.cinema_last_gpu_ns()
+    let ad_t = bloodshot.gpu_rt.cinema_apply(ad, mut ad_rt.items.slice_mut(0, n), w, h)?
+    std.sys.Stdio.eprintln("proof[$backend] cinema_apple_dark_960x540: ${metrics_str(ad_ref.view_of(), ad_rt.view_of())} ref_gpu_ns=$ad_ref_ns rt_gpu_ns=${ad_t.gpu_ns ?? 0u64} dispatches=${ad_t.dispatches}")
+    write_bgra_as_png(std.path.join(out_dir, "cinema_apple_dark_rt.png"), w, h, ad_rt.view_of())?
+
+    // 3. Real Celadon linear EXR negative -> full HDR bloom + aperture + AgX + vignette.
+    if exr_path is .Some(ep) {
+        let exr = bloodshot.decode_exr_rgba(ep)?
+        let cg = bloodshot.gpu.CinemaGrade {
+            log_contrast: 1.03, bloom_threshold: 1.45, bloom_intensity: 0.042,
+            bloom_radius_px: 18.0, vignette: 0.16,
+        }
+        let params = cg.gpu_params(exr.height.to_f32())
+        let c_best: u64 = std.u64.MAX
+        let c_disp: u32 = 0
+        let c_bgra: Vec<u8> = []
+        for _ in 0..iters {
+            let (bgra, ct) = bloodshot.gpu_rt.cinema_post_linear(
+                exr.rgba.view_of(), exr.width, exr.height, params,
+                bloodshot.gpu_rt.LinearGradeOptions { half_plate: true },
+            )?
+            c_bgra = bgra
+            c_disp = ct.dispatches
+            let gns = ct.gpu_ns ?? 0u64
+            if gns > 0 && gns < c_best { c_best = gns }
+        }
+        if c_best == std.u64.MAX { c_best = 0 }
+        std.sys.Stdio.eprintln("proof[$backend] celadon_exr_${exr.width}x${exr.height}: rt_best_gpu_ns=$c_best dispatches=$c_disp")
+        write_bgra_as_png(std.path.join(out_dir, "celadon_rt.png"), exr.width, exr.height, c_bgra.view_of())?
+    }
+
+    // 4. 16,384 forced particles with 2 force stops + plane bounce & friction.
+    let forces = bloodshot.ParticleForces { count: 2 }
+    forces.plane = [0.0, -1.0, -400.0, 1.0]
+    forces.set_stop(0, 0, bloodshot.ParticleForceField {
+        gravity_y: 260.0, wind_x: 45.0, drag: 0.12, bounce_damping: 0.3, friction: 0.4,
+    })
+    forces.set_stop(1, bloodshot.ms(400), bloodshot.ParticleForceField {
+        gravity_y: 200.0, wind_x: -60.0, drag: 0.2, bounce_damping: 0.25, friction: 0.5,
+    })
+    let sys = bloodshot.ParticleSystem {
+        seed: 0xfeed_face_cafe_babeu64
+        burst: 16384
+        life_ns: bloodshot.ms(2000)
+        speed: 140.0
+        speed_random: 0.5
+        origin: bloodshot.ParticleVec3 { x: 480.0, y: 120.0 }
+        size: bloodshot.ParticleCurve.flat(3.0)
+        shape: .Box { half: bloodshot.ParticleVec3 { x: 80.0, y: 30.0 } }
+    }
+    let stage = bloodshot.Stage.new(bloodshot.CompiledTimeline.empty(bloodshot.NS_PER_S))
+    stage.particles(sys, bloodshot.ms(800), bloodshot.ParticleStyle { forces, streak_s: 0.04 })
+    let tc0 = std.sys.Clock.now()
+    stage.particle_queue.prepare()?
+    let cpu_ns = std.sys.Clock.now() - tc0
+    let job = stage.particle_queue.jobs[0]
+    let pkt = job.gpu_packet()
+    let (gpu_insts, pt) = bloodshot.gpu_rt.eval_particles_gpu(pkt, 0.04)?
+    let max_pos: f32 = 0.0
+    for k in 0..job.count {
+        let cp = std.simd.f32x4.to_array(std.buf.get<bloodshot.ParticleInst>(stage.particle_queue.instances, job.offset + k).position_size)
+        let gp = std.simd.f32x4.to_array(gpu_insts[k].position_size)
+        max_pos = std.f32.max(max_pos, std.f32.max(std.f32.abs(cp[0] - gp[0]), std.f32.abs(cp[1] - gp[1])))
+    }
+    std.sys.Stdio.eprintln("proof[$backend] particles_16384: max_pos_err=$max_pos cpu_wall_ns=$cpu_ns rt_gpu_ns=${pt.gpu_ns ?? 0u64}")
+}
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide {
+            std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio,
+            std.sys.Clock.Live, bloodshot.Host, gpu_runtime.Native,
+        } {
+            let res: Result<(), bloodshot.Error> = try {
+                .Ok(run_proof(std.os.args())?)
+            } catch { e => .Err(e) }
+            match res {
+                .Ok(()) => 0u8
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("gpu_runtime_proof: ${e.detail}")
+                    1u8
+                }
+            }
+        }
+    }
+}

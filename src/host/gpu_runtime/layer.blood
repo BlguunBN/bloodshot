@@ -1,0 +1,361 @@
+/// Pure-Blood pre-comp layer compositor on `gpu.Gpu` (Metal, Vulkan 1.3, `Gpu.Sim`).
+/// Mirrors `src/mac/layer_mac.m` and `src/mac/layer_msl_mac.m` (TRS and affine 2x2 transforms,
+/// separable Gaussian defocus blur up to sigma 32, Catmull-Rom 9-tap bicubic resampling, and all
+/// 9 premultiplied blend modes).
+namespace bloodshot.gpu_rt
+
+priv const LAYER_SLOTS: u64 = 16
+priv const LAYER_GPU_BYTES: u64 = 112
+priv const LAYER_BLUR_BYTES: u64 = 544
+priv const LAYER_MAX_TAPS: u32 = 64
+priv const LAYER_MAX_SIGMA: f32 = 32.0
+
+priv struct LayerPlan {
+    priv uniform: Vec<u8>
+    priv blurred: bool
+    priv taps: GaussTaps
+    priv rx0: u32
+    priv ry0: u32
+    priv rw: u32
+    priv rh: u32
+}
+
+priv fn finite_or(v: f32, fb: f32) -> f32 {
+    if std.f32.is_finite(v) { v } else { fb }
+}
+
+priv fn clamp_i64(v: i64, lo: i64, hi: i64) -> i64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn content_bounds(px: [u8], w: u32, h: u32) -> Option<(i64, i64, i64, i64)> {
+    let top: i64 = -1
+    let bot: i64 = -1
+    let left: i64 = w.to_i64()
+    let right: i64 = -1
+    let stride = w.to_u64() * 4
+    for y in 0..h.to_u64() {
+        let row = y * stride
+        let a: u32 = 0
+        while a < w {
+            if std.bytes.load_u32_le(px, row + a.to_u64() * 4) != 0 { break }
+            a += 1
+        }
+        if a == w { continue }
+        let b: u32 = w - 1
+        while b > a {
+            if std.bytes.load_u32_le(px, row + b.to_u64() * 4) != 0 { break }
+            b -= 1
+        }
+        let yi = y.to_i64()
+        if top < 0 { top = yi }
+        bot = yi
+        if a.to_i64() < left { left = a.to_i64() }
+        if b.to_i64() > right { right = b.to_i64() }
+    }
+    if top < 0 { .None } else { .Some((left, top, right + 1, bot + 1)) }
+}
+
+priv fn build_layer_plan(
+    width: u32, height: u32,
+    bx0: i64, by0: i64, bx1: i64, by1: i64,
+    params: [f32],
+) -> Option<LayerPlan> {
+    if bx1 <= bx0 || by1 <= by0 { return .None }
+    let opacity0 = finite_or(params[7], 0.0)
+    if !(opacity0 > 0.0005) { return .None }
+    let opacity = if opacity0 > 1.0 { 1.0f32 } else { opacity0 }
+
+    let tx = finite_or(params[0], 0.0)
+    let ty = finite_or(params[1], 0.0)
+    let ax = finite_or(params[5], 0.0)
+    let ay = finite_or(params[6], 0.0)
+    let sigma0 = finite_or(params[8], 0.0)
+    let sigma = if sigma0 > LAYER_MAX_SIGMA { LAYER_MAX_SIGMA } else { sigma0 }
+    let blurred = sigma >= 0.3
+    let exact = !blurred && tx == std.f32.floor(tx) && ty == std.f32.floor(ty)
+        && std.f32.abs(tx) <= 4194304.0 && std.f32.abs(ty) <= 4194304.0
+    let affine = params[14] != 0.0
+
+    let xx: f32 = 1.0
+    let xy: f32 = 0.0
+    let yx: f32 = 0.0
+    let yy: f32 = 1.0
+    let edge: f32 = 1.0
+    let ixx: f64 = 1.0
+    let ixy: f64 = 0.0
+    let iyx: f64 = 0.0
+    let iyy: f64 = 1.0
+
+    if affine {
+        if params[14] != 1.0 || !std.f32.is_finite(params[0]) || !std.f32.is_finite(params[1])
+            || !std.f32.is_finite(params[5]) || !std.f32.is_finite(params[6]) {
+            return .None
+        }
+        xx = params[10]; xy = params[11]; yx = params[12]; yy = params[13]
+        let det = xx.to_f64() * yy.to_f64() - xy.to_f64() * yx.to_f64()
+        let largest = std.f32.max(
+            std.f32.max(std.f32.abs(xx), std.f32.abs(xy)),
+            std.f32.max(std.f32.abs(yx), std.f32.abs(yy)),
+        )
+        if !std.f64.is_finite(det) || det == 0.0 || largest > 1.0e30
+            || largest.to_f64() > std.f64.abs(det) * 1.0e30 {
+            return .None
+        }
+        ixx = yy.to_f64() / det
+        ixy = -xy.to_f64() / det
+        iyx = -yx.to_f64() / det
+        iyy = xx.to_f64() / det
+        let h1 = std.f64.hypot(xx.to_f64() + yy.to_f64(), xy.to_f64() - yx.to_f64())
+        let h2 = std.f64.hypot(xx.to_f64() - yy.to_f64(), xy.to_f64() + yx.to_f64())
+        edge = (2.0 * std.f64.abs(det) / (h1 + h2)).to_f32()
+        exact = exact && xx == 1.0 && xy == 0.0 && yx == 0.0 && yy == 1.0
+    } else {
+        let rot = finite_or(params[4], 0.0)
+        let sx0 = finite_or(params[2], 1.0)
+        let sy0 = finite_or(params[3], 1.0)
+        let sx = if std.f32.abs(sx0) < 0.001 { if sx0 < 0.0 { -0.001 } else { 0.001 } } else { sx0 }
+        let sy = if std.f32.abs(sy0) < 0.001 { if sy0 < 0.0 { -0.001 } else { 0.001 } } else { sy0 }
+        let rad = rot * 0.017453292519943295
+        let c = std.f32.cos(rad)
+        let s = std.f32.sin(rad)
+        xx = c * sx; xy = -s * sy; yx = s * sx; yy = c * sy
+        ixx = (c / sx).to_f64()
+        ixy = (s / sx).to_f64()
+        iyx = (-s / sy).to_f64()
+        iyy = (c / sy).to_f64()
+        edge = std.f32.min(std.f32.abs(sx), std.f32.abs(sy))
+        exact = exact && sx == 1.0 && sy == 1.0 && rot == 0.0
+    }
+
+    let mode = finite_or(params[9], 0.0)
+    let blend: u32 = if mode >= 1.0 && mode <= 8.0 && mode == std.f32.floor(mode) { mode.to_u32() } else { 0 }
+    let taps = if blurred { gauss_taps(sigma, LAYER_MAX_TAPS) } else { gauss_taps(0.0, LAYER_MAX_TAPS) }
+
+    let wi = width.to_i64()
+    let hi = height.to_i64()
+    let grow = taps.reach + 2
+    let vx0 = clamp_i64(bx0 - grow, 0, wi)
+    let vy0 = clamp_i64(by0 - grow, 0, hi)
+    let vx1 = clamp_i64(bx1 + grow, 0, wi)
+    let vy1 = clamp_i64(by1 + grow, 0, hi)
+    if vx1 <= vx0 || vy1 <= vy0 { return .None }
+
+    let ox0 = std.f64.INFINITY
+    let oy0 = std.f64.INFINITY
+    let ox1 = std.f64.NEG_INFINITY
+    let oy1 = std.f64.NEG_INFINITY
+    for k in 0..4u32 {
+        let px = (if (k & 1) != 0 { vx1 } else { vx0 }).to_f64() - ax.to_f64()
+        let py = (if (k & 2) != 0 { vy1 } else { vy0 }).to_f64() - ay.to_f64()
+        let qx = ax.to_f64() + tx.to_f64() + xx.to_f64() * px + xy.to_f64() * py
+        let qy = ay.to_f64() + ty.to_f64() + yx.to_f64() * px + yy.to_f64() * py
+        if qx < ox0 { ox0 = qx }
+        if qy < oy0 { oy0 = qy }
+        if qx > ox1 { ox1 = qx }
+        if qy > oy1 { oy1 = qy }
+    }
+    let wf = wi.to_f64()
+    let hf = hi.to_f64()
+    let rx0 = std.f64.min(wf, std.f64.max(0.0, std.f64.floor(ox0) - 2.0)).to_i64()
+    let ry0 = std.f64.min(hf, std.f64.max(0.0, std.f64.floor(oy0) - 2.0)).to_i64()
+    let rx1 = std.f64.min(wf, std.f64.max(0.0, std.f64.ceil(ox1) + 2.0)).to_i64()
+    let ry1 = std.f64.min(hf, std.f64.max(0.0, std.f64.ceil(oy1) + 2.0)).to_i64()
+    if rx1 <= rx0 || ry1 <= ry0 { return .None }
+
+    let at0 = ax
+    let at1 = ay
+    let at2 = ax + tx
+    let at3 = ay + ty
+    if exact {
+        at0 = 0.0; at1 = 0.0; at2 = tx; at3 = ty
+    } else if affine {
+        let dx = 0.5 * (rx0 + rx1).to_f64()
+        let dy = 0.5 * (ry0 + ry1).to_f64()
+        let u = dx - ax.to_f64() - tx.to_f64()
+        let v = dy - ay.to_f64() - ty.to_f64()
+        let px = ax.to_f64() + ixx * u + ixy * v
+        let py = ay.to_f64() + iyx * u + iyy * v
+        if px >= vx0.to_f64() && px <= vx1.to_f64() && py >= vy0.to_f64() && py <= vy1.to_f64() {
+            at0 = px.to_f32(); at1 = py.to_f32(); at2 = dx.to_f32(); at3 = dy.to_f32()
+        }
+    }
+
+    let b = std.bytes.Bytes.with_capacity(LAYER_GPU_BYTES)
+    b.push_u32_le(std.f32.to_bits(ixx.to_f32()))
+    b.push_u32_le(std.f32.to_bits(ixy.to_f32()))
+    b.push_u32_le(std.f32.to_bits(iyx.to_f32()))
+    b.push_u32_le(std.f32.to_bits(iyy.to_f32()))
+    b.push_u32_le(std.f32.to_bits(at0))
+    b.push_u32_le(std.f32.to_bits(at1))
+    b.push_u32_le(std.f32.to_bits(at2))
+    b.push_u32_le(std.f32.to_bits(at3))
+    b.push_u32_le(std.f32.to_bits(opacity))
+    b.push_u32_le(std.f32.to_bits(if blurred { 1.0 } else { 0.0 }))
+    b.push_u32_le(std.f32.to_bits(if exact { 1.0 } else { 0.0 }))
+    b.push_u32_le(std.f32.to_bits(edge))
+    b.push_u32_le(std.f32.to_bits(vx0.to_f32()))
+    b.push_u32_le(std.f32.to_bits(vy0.to_f32()))
+    b.push_u32_le(std.f32.to_bits(vx1.to_f32()))
+    b.push_u32_le(std.f32.to_bits(vy1.to_f32()))
+    b.push_u32_le(width)
+    b.push_u32_le(height)
+    b.push_u32_le(rx0.to_u32())
+    b.push_u32_le(ry0.to_u32())
+    b.push_u32_le(width)
+    b.push_u32_le(blend)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0); b.push_u32_le(0); b.push_u32_le(0); b.push_u32_le(0)
+
+    .Some(LayerPlan {
+        uniform: b.into_vec()
+        blurred
+        taps
+        rx0: rx0.to_u32()
+        ry0: ry0.to_u32()
+        rw: (rx1 - rx0).to_u32()
+        rh: (ry1 - ry0).to_u32()
+    })
+}
+
+priv fn pack_layer_blur(taps: GaussTaps, dx: f32, dy: f32, w: u32, h: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(LAYER_BLUR_BYTES)
+    b.push_u32_le(std.f32.to_bits(dx))
+    b.push_u32_le(std.f32.to_bits(dy))
+    b.push_u32_le(std.f32.to_bits(taps.w0))
+    b.push_u32_le(std.f32.to_bits(taps.count.to_f32()))
+    b.push_u32_le(w); b.push_u32_le(h); b.push_u32_le(0); b.push_u32_le(0)
+    for i in 0..128 {
+        b.push_u32_le(std.f32.to_bits(taps.pairs[i]))
+    }
+    b.into_vec()
+}
+
+/// Composites premultiplied tight BGRA8 `layer` over `dst` (`width x height`) in place using the
+/// 16-float `LayerTransform.gpu_params` block. Matte routes (`params[15] != 0`) are rejected in
+/// standalone mode, matching `bloodshot_layer_composite_slice`.
+pub fn layer_composite_bgra(
+    mut dst: [u8], layer: [u8], width: u32, height: u32, params: [f32],
+) -> PassTiming needs { gpu.Gpu } fails { bloodshot.Error } {
+    if width == 0 || height == 0 { return PassTiming {} }
+    if width > 16384 || height > 16384 {
+        fail host_error("LayerComp frame dimensions exceed 16384")
+    }
+    let need = width.to_u64() * height.to_u64() * 4
+    if dst.len() < need || layer.len() < need || params.len() != LAYER_SLOTS {
+        fail host_error("LayerComp invalid buffer or params length")
+    }
+    if params[15] != 0.0 {
+        fail host_error("LayerComp standalone mode does not accept matte routes")
+    }
+    let .Some((bx0, by0, bx1, by1)) = content_bounds(layer, width, height) else {
+        return PassTiming {}
+    }
+    let .Some(plan) = build_layer_plan(width, height, bx0, by0, bx1, by1, params) else {
+        return PassTiming {}
+    }
+
+    let p_comp = compile_kernel(.LayerComp)?
+    defer gpu.Gpu.destroy_compute_pipeline(move p_comp)
+    let p_blur_opt: Vec<gpu.ComputePipeline> = Vec.new_linear<gpu.ComputePipeline>()
+    defer p_blur_opt.drain_with { move p => gpu.Gpu.destroy_compute_pipeline(move p) }
+    if plan.blurred {
+        p_blur_opt.push_linear(compile_kernel(.LayerBlur)?)
+    }
+
+    let dispatches: u32 = 0
+    let ns = try {
+        let layout = make_row_layout(width, height, 4)?
+        let stage = create_upload_staging(layer[0..need], layout)?
+        defer gpu.Gpu.destroy_buffer(move stage)
+        let lay_tex = create_sampled_texture(width, height, .Bgra8UnormSrgb)?
+        defer gpu.Gpu.destroy_texture(move lay_tex)
+
+        let frame_buf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+            size: need
+            usage: gpu.BufferUsage.from_bits(gpu.BUF_STORAGE | gpu.BUF_COPY_DST | gpu.BUF_COPY_SRC)
+            memory: .HostVisible
+        })?
+        defer gpu.Gpu.destroy_buffer(move frame_buf)
+        gpu.Gpu.write_buffer(mut frame_buf, 0, dst[0..need])?
+
+        let uni_buf = create_uniform_buffer(plan.uniform.view_of())?
+        defer gpu.Gpu.destroy_buffer(move uni_buf)
+        let samp = create_linear_sampler()?
+        defer gpu.Gpu.destroy_sampler(move samp)
+
+        let gpu_ns = if plan.blurred {
+            let ta = create_rw_texture(width, height, .Rgba16Float, false)?
+            defer gpu.Gpu.destroy_texture(move ta)
+            let tb = create_rw_texture(width, height, .Rgba16Float, false)?
+            defer gpu.Gpu.destroy_texture(move tb)
+            let uh = create_uniform_buffer(pack_layer_blur(plan.taps, 1.0, 0.0, width, height).view_of())?
+            defer gpu.Gpu.destroy_buffer(move uh)
+            let uv = create_uniform_buffer(pack_layer_blur(plan.taps, 0.0, 1.0, width, height).view_of())?
+            defer gpu.Gpu.destroy_buffer(move uv)
+            let gh = bg_tex_storage_buf_samp(lay_tex, ta, uh, LAYER_BLUR_BYTES, samp)?
+            defer gpu.Gpu.destroy_bind_group(move gh)
+            let gv = bg_tex_storage_buf_samp(ta, tb, uv, LAYER_BLUR_BYTES, samp)?
+            defer gpu.Gpu.destroy_bind_group(move gv)
+            let gc = bg_layer_comp(tb, frame_buf, need, uni_buf, samp)?
+            defer gpu.Gpu.destroy_bind_group(move gc)
+            let enc = gpu.Gpu.begin_encoder()?
+            let ur: Result<(), gpu.Error> = try {
+                gpu.Gpu.copy_buf_to_tex(mut enc, stage, 0, layout, lay_tex)?
+                gpu.Gpu.barrier(mut enc, .All)?
+                .Ok(())
+            } catch { e => .Err(e) }
+            if ur is .Err(e) { gpu.Gpu.discard_encoder(move enc); fail e }
+            let fgx = ceil_div_u32(width, 16)
+            let fgy = ceil_div_u32(height, 16)
+            let e1 = run_one_dispatch(move enc, p_blur_opt[0], gh, fgx, fgy)?
+            let e2 = run_one_dispatch(move e1, p_blur_opt[0], gv, fgx, fgy)?
+            let e3 = run_one_dispatch(move e2, p_comp, gc, ceil_div_u32(plan.rw, 16), ceil_div_u32(plan.rh, 16))?
+            dispatches = 3
+            submit_and_wait(move e3)?
+        } else {
+            let gc = bg_layer_comp(lay_tex, frame_buf, need, uni_buf, samp)?
+            defer gpu.Gpu.destroy_bind_group(move gc)
+            let enc = gpu.Gpu.begin_encoder()?
+            let ur: Result<(), gpu.Error> = try {
+                gpu.Gpu.copy_buf_to_tex(mut enc, stage, 0, layout, lay_tex)?
+                gpu.Gpu.barrier(mut enc, .All)?
+                .Ok(())
+            } catch { e => .Err(e) }
+            if ur is .Err(e) { gpu.Gpu.discard_encoder(move enc); fail e }
+            let e1 = run_one_dispatch(move enc, p_comp, gc, ceil_div_u32(plan.rw, 16), ceil_div_u32(plan.rh, 16))?
+            dispatches = 1
+            submit_and_wait(move e1)?
+        }
+        let _ = gpu.Gpu.read_buffer(frame_buf, 0, mut dst[0..need])?
+        gpu_ns
+    } catch {
+        e => fail gpu_error("layer_composite_bgra", e)
+    }
+    PassTiming { gpu_ns: ns, dispatches }
+}
+
+priv fn bg_layer_comp(
+    lay: gpu.Texture, frame: gpu.Buffer, frame_bytes: u64, uni: gpu.Buffer, samp: gpu.Sampler,
+) -> gpu.BindGroup needs { gpu.Gpu } fails { gpu.Error } {
+    let b = gpu.Gpu.begin_bind_group()?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_texture(mut b, 0, lay)?
+        gpu.Gpu.bind_buffer(mut b, 1, frame, 0, frame_bytes)?
+        gpu.Gpu.bind_buffer(mut b, 2, uni, 0, LAYER_GPU_BYTES)?
+        gpu.Gpu.bind_sampler(mut b, 3, samp)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) { gpu.Gpu.discard_bind_group(move b); fail e }
+    gpu.Gpu.build_bind_group(move b)?
+}
+
+/// Convenience wrapper matching `bloodshot.layer_composite`, backed by `gpu.Gpu`.
+pub fn layer_composite(
+    x: bloodshot.gpu.LayerTransform, mut dst: [u8], layer: [u8], width: u32, height: u32, scale: f32,
+) -> PassTiming needs { gpu.Gpu } fails { bloodshot.Error } {
+    if !x.visible() { return PassTiming {} }
+    let params = x.gpu_params(scale, height.to_f32())
+    layer_composite_bgra(mut dst, layer, width, height, params)?
+}

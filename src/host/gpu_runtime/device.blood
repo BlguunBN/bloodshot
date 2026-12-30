@@ -1,0 +1,520 @@
+/// Shared pure-Blood helpers for Bloodshot's `pkg/gpu` + `pkg/shader_reflect` + `pkg/gpu_runtime`
+/// compute backend: embedded shader decoding/validation, pipeline creation, byte packing,
+/// row-aligned texture upload/download, and paired-bilinear Gaussian tap generation.
+namespace bloodshot.gpu_rt
+
+/// Built-in compute kernels compiled from single-source WGSL in `src/gpu/shaders/*.wgsl`.
+@derive(Copy, Eq, Show)
+pub enum Kernel {
+    BloomExtract
+    BloomReduce
+    BloomExpand
+    PsfReduce
+    PsfExpand
+    CinemaExtract
+    CinemaBlur
+    CinemaToothBake
+    CinemaResolve
+    AperturePeaks
+    ApertureBlades
+    ApertureMoments
+    LayerBlur
+    LayerComp
+    ParticleEval
+}
+
+/// GPU execution timing returned by a completed `gpu_rt` pass.
+@derive(Copy, Eq, Show)
+pub struct PassTiming {
+    pub gpu_ns: Option<u64> = .None
+    pub dispatches: u32 = 0
+}
+
+/// Paired-bilinear Gaussian tap table matching `bs_gauss_taps` in `src/mac/metal_shared.m`.
+pub struct GaussTaps {
+    pub w0: f32
+    pub reach: i64
+    pub count: u32
+    pub pairs: Vec<f32>
+}
+
+pub fn Kernel.entry(k: Kernel) -> str {
+    match k {
+        .BloomExtract => "bloom_extract"
+        .BloomReduce => "bloom_reduce"
+        .BloomExpand => "bloom_expand"
+        .PsfReduce => "psf_reduce"
+        .PsfExpand => "psf_expand"
+        .CinemaExtract => "cinema_extract"
+        .CinemaBlur => "cinema_blur"
+        .CinemaToothBake => "cinema_tooth_bake"
+        .CinemaResolve => "cinema_resolve"
+        .AperturePeaks => "aperture_peaks"
+        .ApertureBlades => "aperture_blades"
+        .ApertureMoments => "aperture_moments"
+        .LayerBlur => "layer_blur"
+        .LayerComp => "layer_comp"
+        .ParticleEval => "particle_eval"
+    }
+}
+
+pub fn Kernel.workgroup(k: Kernel) -> [u32; 3] {
+    match k {
+        .ParticleEval => [256, 1, 1]
+        _ => [16, 16, 1]
+    }
+}
+
+priv fn kernel_spv_blob(k: Kernel) -> (str, u64) {
+    match k {
+        .BloomExtract => (SPV_BLOOM_EXTRACT_ZSTD_B64, SPV_BLOOM_EXTRACT_LEN)
+        .BloomReduce => (SPV_BLOOM_REDUCE_ZSTD_B64, SPV_BLOOM_REDUCE_LEN)
+        .BloomExpand => (SPV_BLOOM_EXPAND_ZSTD_B64, SPV_BLOOM_EXPAND_LEN)
+        .PsfReduce => (SPV_PSF_REDUCE_ZSTD_B64, SPV_PSF_REDUCE_LEN)
+        .PsfExpand => (SPV_PSF_EXPAND_ZSTD_B64, SPV_PSF_EXPAND_LEN)
+        .CinemaExtract => (SPV_CINEMA_EXTRACT_ZSTD_B64, SPV_CINEMA_EXTRACT_LEN)
+        .CinemaBlur => (SPV_CINEMA_BLUR_ZSTD_B64, SPV_CINEMA_BLUR_LEN)
+        .CinemaToothBake => (SPV_CINEMA_TOOTH_BAKE_ZSTD_B64, SPV_CINEMA_TOOTH_BAKE_LEN)
+        .CinemaResolve => (SPV_CINEMA_RESOLVE_ZSTD_B64, SPV_CINEMA_RESOLVE_LEN)
+        .AperturePeaks => (SPV_APERTURE_PEAKS_ZSTD_B64, SPV_APERTURE_PEAKS_LEN)
+        .ApertureBlades => (SPV_APERTURE_BLADES_ZSTD_B64, SPV_APERTURE_BLADES_LEN)
+        .ApertureMoments => (SPV_APERTURE_MOMENTS_ZSTD_B64, SPV_APERTURE_MOMENTS_LEN)
+        .LayerBlur => (SPV_LAYER_BLUR_ZSTD_B64, SPV_LAYER_BLUR_LEN)
+        .LayerComp => (SPV_LAYER_COMP_ZSTD_B64, SPV_LAYER_COMP_LEN)
+        .ParticleEval => (SPV_PARTICLE_EVAL_ZSTD_B64, SPV_PARTICLE_EVAL_LEN)
+    }
+}
+
+priv fn kernel_msl_blob(k: Kernel) -> (str, u64) {
+    match k {
+        .BloomExtract => (MSL_BLOOM_EXTRACT_ZSTD_B64, MSL_BLOOM_EXTRACT_LEN)
+        .BloomReduce => (MSL_BLOOM_REDUCE_ZSTD_B64, MSL_BLOOM_REDUCE_LEN)
+        .BloomExpand => (MSL_BLOOM_EXPAND_ZSTD_B64, MSL_BLOOM_EXPAND_LEN)
+        .PsfReduce => (MSL_PSF_REDUCE_ZSTD_B64, MSL_PSF_REDUCE_LEN)
+        .PsfExpand => (MSL_PSF_EXPAND_ZSTD_B64, MSL_PSF_EXPAND_LEN)
+        .CinemaExtract => (MSL_CINEMA_EXTRACT_ZSTD_B64, MSL_CINEMA_EXTRACT_LEN)
+        .CinemaBlur => (MSL_CINEMA_BLUR_ZSTD_B64, MSL_CINEMA_BLUR_LEN)
+        .CinemaToothBake => (MSL_CINEMA_TOOTH_BAKE_ZSTD_B64, MSL_CINEMA_TOOTH_BAKE_LEN)
+        .CinemaResolve => (MSL_CINEMA_RESOLVE_ZSTD_B64, MSL_CINEMA_RESOLVE_LEN)
+        .AperturePeaks => (MSL_APERTURE_PEAKS_ZSTD_B64, MSL_APERTURE_PEAKS_LEN)
+        .ApertureBlades => (MSL_APERTURE_BLADES_ZSTD_B64, MSL_APERTURE_BLADES_LEN)
+        .ApertureMoments => (MSL_APERTURE_MOMENTS_ZSTD_B64, MSL_APERTURE_MOMENTS_LEN)
+        .LayerBlur => (MSL_LAYER_BLUR_ZSTD_B64, MSL_LAYER_BLUR_LEN)
+        .LayerComp => (MSL_LAYER_COMP_ZSTD_B64, MSL_LAYER_COMP_LEN)
+        .ParticleEval => (MSL_PARTICLE_EVAL_ZSTD_B64, MSL_PARTICLE_EVAL_LEN)
+    }
+}
+
+priv fn host_error(what: str) -> bloodshot.Error {
+    bloodshot.err(bloodshot.ErrorKind.Host, what)
+}
+
+priv fn gpu_error(what: str, e: gpu.Error) -> bloodshot.Error {
+    bloodshot.err(bloodshot.ErrorKind.Host, "$what: ${std.text.show(e)}")
+}
+
+priv fn decode_blob(b64: str, expected_len: u64, label: str) -> Vec<u8> fails { bloodshot.Error } {
+    let raw = std.enc.base64_decode_vec(b64, .Standard) catch {
+        std.Malformed { at } => fail host_error("gpu_rt shader $label: invalid base64 at $at")
+    }
+    let out = std.compress.zstd.decompress(raw.view_of(), expected_len) catch {
+        e => fail host_error("gpu_rt shader $label: zstd decode failed (${std.text.show(e)})")
+    }
+    if out.len() != expected_len {
+        fail host_error("gpu_rt shader $label: decoded ${out.len()} bytes, expected $expected_len")
+    }
+    out
+}
+
+/// Decodes and validates an embedded shader module for `format` using `pkg/shader_reflect`.
+pub fn decode_kernel(k: Kernel, format: gpu.ShaderFormat) -> Vec<u8> fails { bloodshot.Error } {
+    let entry = k.entry()
+    let wg = k.workgroup()
+    match format {
+        .Spirv => {
+            let (b64, len) = kernel_spv_blob(k)
+            let bytes = decode_blob(b64, len, entry)?
+            let _ = shader_reflect.validate_spirv_module(
+                bytes.view_of(), entry, shader_reflect.StageMask.compute(), .Some(wg),
+            ) catch {
+                _ => fail host_error("gpu_rt shader $entry: SPIR-V reflection validation failed")
+            }
+            bytes
+        }
+        .Msl => {
+            let (b64, len) = kernel_msl_blob(k)
+            let bytes = decode_blob(b64, len, entry)?
+            shader_reflect.validate_msl_bytes(
+                bytes.view_of(), entry, shader_reflect.StageMask.compute(),
+            ) catch {
+                _ => fail host_error("gpu_rt shader $entry: MSL reflection validation failed")
+            }
+            bytes
+        }
+        _ => fail host_error("gpu_rt shader $entry: unsupported shader format ${std.text.show(format)}")
+    }
+}
+
+/// Selects the shader format accepted by the active `gpu.Gpu` provider.
+pub fn active_shader_format() -> gpu.ShaderFormat needs { gpu.Gpu } {
+    match gpu.Gpu.capabilities().backend {
+        .Metal => .Msl
+        _ => .Spirv
+    }
+}
+
+/// Compiles and validates a built-in compute pipeline on the active `gpu.Gpu` provider.
+priv fn compile_kernel(k: Kernel) -> gpu.ComputePipeline needs { gpu.Gpu } fails { bloodshot.Error } {
+    let fmt = active_shader_format()
+    let entry = k.entry()
+    let wg = k.workgroup()
+    let bytes = decode_kernel(k, fmt)?
+    let shader = gpu.Gpu.compile_shader(fmt, bytes.view_of()) catch {
+        e => fail gpu_error("compile_shader($entry)", e)
+    }
+    defer gpu.Gpu.destroy_shader(move shader)
+    let desc = gpu.ComputePipelineDesc {
+        workgroup_x: wg[0]
+        workgroup_y: wg[1]
+        workgroup_z: wg[2]
+        push_constant_bytes: 0
+        binding_mode: .Grouped
+    }
+    gpu.Gpu.create_compute_pipeline_with(shader, entry, desc) catch {
+        e => fail gpu_error("create_compute_pipeline($entry)", e)
+    }
+}
+
+priv fn ceil_div_u32(n: u32, d: u32) -> u32 {
+    (n + d - 1) / d
+}
+
+priv fn clamp_finite(v: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(v) { return lo }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn clamp_signed(v: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(v) { return 0.0 }
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        std.f32.pow((c + 0.055) / 1.055, 2.4)
+    }
+}
+
+/// Computes paired bilinear Gaussian taps (exact mirror of `bs_gauss_taps`).
+pub fn gauss_taps(sigma: f32, max_taps: u32) -> GaussTaps {
+    let pairs: Vec<f32> = Vec.filled<f32>(max_taps.to_u64() * 2, 0.0)
+    if !(sigma > 0.0) || !std.f32.is_finite(sigma) || max_taps == 0 {
+        return GaussTaps { w0: 1.0, reach: 0, count: 0, pairs }
+    }
+    let cap = 2i64 * max_taps.to_i64()
+    let want = std.f32.ceil(3.0 * sigma).to_f64()
+    let r: i64 = if want >= cap.to_f64() { cap } else { want.to_i64() }
+    if r < 1 { r = 1 }
+    let s64 = sigma.to_f64()
+    let inv = 1.0 / (2.0 * s64 * s64)
+    let sum: f64 = 1.0
+    let i: i64 = 1
+    while i <= r {
+        let fi = i.to_f64()
+        sum += 2.0 * std.f64.exp(-(fi * fi) * inv)
+        i += 1
+    }
+    let n: u32 = 0
+    let k: i64 = 1
+    while k <= r {
+        let fk = k.to_f64()
+        let g1 = std.f64.exp(-(fk * fk) * inv)
+        let g2 = if k + 1 <= r {
+            let fk1 = (k + 1).to_f64()
+            std.f64.exp(-(fk1 * fk1) * inv)
+        } else {
+            0.0
+        }
+        let w = g1 + g2
+        if w <= 0.0 { break }
+        let idx = n.to_u64() * 2
+        pairs[idx] = ((fk * g1 + (fk + 1.0) * g2) / w).to_f32()
+        pairs[idx + 1] = (w / sum).to_f32()
+        n += 1
+        k += 2
+    }
+    GaussTaps { w0: (1.0 / sum).to_f32(), reach: r, count: n, pairs }
+}
+
+priv fn pack_f32s(xs: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(xs.len() * 4)
+    for x in xs {
+        b.push_u32_le(std.f32.to_bits(x))
+    }
+    b.into_vec()
+}
+
+priv fn pack_u32s(xs: [u32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(xs.len() * 4)
+    for x in xs {
+        b.push_u32_le(x)
+    }
+    b.into_vec()
+}
+
+priv fn f32_to_f16_bits(v: f32) -> u16 {
+    let bits = std.f32.to_bits(v)
+    let sign = (bits >> 16) & 0x8000u32
+    let exp = (bits >> 23) & 0xffu32
+    let mant = bits & 0x7fffffu32
+    if exp == 0xffu32 {
+        return (sign | 0x7c00u32 | (if mant != 0 { 0x0200u32 } else { 0u32 })).to_u16()
+    }
+    let e = exp.to_i32() - 127 + 15
+    if e >= 31 {
+        return (sign | 0x7c00u32).to_u16()
+    }
+    if e <= 0 {
+        if e < -10 { return sign.to_u16() }
+        let m = (mant | 0x800000u32) >> (1 - e).to_u32()
+        let round = (m >> 13) & 1u32
+        let rem = m & 0x1fffu32
+        let add = if rem > 0x1000u32 || (rem == 0x1000u32 && round == 1u32) { 1u32 } else { 0u32 }
+        return (sign | ((m >> 13) + add)).to_u16()
+    }
+    let half_m = mant >> 13
+    let rem = mant & 0x1fffu32
+    let add = if rem > 0x1000u32 || (rem == 0x1000u32 && (half_m & 1u32) == 1u32) { 1u32 } else { 0u32 }
+    (sign | ((e.to_u32() << 10) + half_m + add)).to_u16()
+}
+
+priv fn pack_f32_to_f16_bytes(xs: [f32]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(xs.len() * 2)
+    for x in xs {
+        b.push_u16_le(f32_to_f16_bits(x))
+    }
+    b.into_vec()
+}
+
+priv fn create_uniform_buffer(data: [u8]) -> gpu.Buffer needs { gpu.Gpu } fails { gpu.Error } {
+    let size = if data.len() == 0 { 16u64 } else { ((data.len() + 15) / 16) * 16 }
+    let buf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+        size
+        usage: gpu.BufferUsage.from_bits(gpu.BUF_UNIFORM | gpu.BUF_COPY_DST)
+        memory: .HostVisible
+    })?
+    if data.len() > 0 {
+        let res: Result<(), gpu.Error> = try { .Ok(gpu.Gpu.write_buffer(mut buf, 0, data)?) } catch { e => .Err(e) }
+        if res is .Err(e) {
+            gpu.Gpu.destroy_buffer(move buf)
+            fail e
+        }
+    }
+    buf
+}
+
+priv fn create_rw_texture(w: u32, h: u32, format: gpu.TextureFormat, copy_src: bool) -> gpu.Texture needs { gpu.Gpu } fails { gpu.Error } {
+    let bits = gpu.TEX_SAMPLED | gpu.TEX_STORAGE | (if copy_src { gpu.TEX_COPY_SRC } else { 0u32 })
+    gpu.Gpu.create_texture(gpu.TextureDesc {
+        width: w
+        height: h
+        format
+        usage: gpu.TextureUsage.from_bits(bits)
+        memory: .DevicePrivate
+    })?
+}
+
+priv fn create_linear_sampler() -> gpu.Sampler needs { gpu.Gpu } fails { gpu.Error } {
+    gpu.Gpu.create_sampler(gpu.SamplerDesc {
+        mag_filter: .Linear
+        min_filter: .Linear
+        mipmap_filter: .Nearest
+        address_u: .ClampToEdge
+        address_v: .ClampToEdge
+        address_w: .ClampToEdge
+    })?
+}
+
+priv fn make_row_layout(w: u32, h: u32, bpp: u32) -> gpu.RowLayout fails { gpu.Error } {
+    let .Some(layout) = gpu.RowLayout.new(w, h, bpp, gpu.WEBGPU_ROW_ALIGN) else {
+        fail .InvalidDesc
+    }
+    layout
+}
+
+/// Uploads a tight 2D pixel buffer into a new `SAMPLED | COPY_DST` texture and waits for completion
+/// inside the caller's command flow (returns both the staging buffer and texture so the caller can
+/// record `copy_buf_to_tex` into a single command buffer).
+priv fn create_upload_staging(tight: [u8], layout: gpu.RowLayout) -> gpu.Buffer needs { gpu.Gpu } fails { gpu.Error } {
+    let total = layout.total_bytes()
+    let buf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+        size: total
+        usage: gpu.BufferUsage.from_bits(gpu.BUF_COPY_SRC | gpu.BUF_COPY_DST)
+        memory: .HostVisible
+    })?
+    let res: Result<(), gpu.Error> = try {
+        if layout.is_tight() {
+            gpu.Gpu.write_buffer(mut buf, 0, tight[0..total])?
+        } else {
+            let padded = Vec.filled<u8>(total, 0u8)
+            let ok = gpu.copy_rows(
+                mut padded.items.slice_mut(0, total), layout.aligned_bpr(),
+                tight, layout.tight_bpr(), layout.tight_bpr(), layout.height(),
+            )
+            if !ok { fail .OutOfBounds }
+            gpu.Gpu.write_buffer(mut buf, 0, padded.view_of())?
+        }
+        .Ok(())
+    } catch { e => .Err(e) }
+    if res is .Err(e) {
+        gpu.Gpu.destroy_buffer(move buf)
+        fail e
+    }
+    buf
+}
+
+priv fn create_sampled_texture(w: u32, h: u32, format: gpu.TextureFormat) -> gpu.Texture needs { gpu.Gpu } fails { gpu.Error } {
+    gpu.Gpu.create_texture(gpu.TextureDesc {
+        width: w
+        height: h
+        format
+        usage: gpu.TextureUsage.from_bits(gpu.TEX_SAMPLED | gpu.TEX_COPY_DST)
+        memory: .DevicePrivate
+    })?
+}
+
+priv fn submit_and_wait(move enc: gpu.Encoder) -> Option<u64> needs { gpu.Gpu } fails { gpu.Error } {
+    let cmd = gpu.Gpu.finish(move enc)?
+    let fence = gpu.Gpu.submit(move cmd)?
+    gpu.Gpu.wait_fence(fence)?
+    gpu.Gpu.fence_gpu_time_ns(fence)
+}
+
+priv fn abort_compute(move pass: gpu.ComputePass) needs { gpu.Gpu } {
+    let r: Result<gpu.Encoder, gpu.Error> = try { .Ok(gpu.Gpu.end_compute(move pass)?) } catch { e => .Err(e) }
+    match r {
+        .Ok(enc) => gpu.Gpu.discard_encoder(move enc)
+        .Err(_) => {}
+    }
+}
+
+priv fn run_one_dispatch(
+    move enc: gpu.Encoder,
+    pipe: gpu.ComputePipeline,
+    group: gpu.BindGroup,
+    gx: u32,
+    gy: u32,
+) -> gpu.Encoder needs { gpu.Gpu } fails { gpu.Error } {
+    let pass = gpu.Gpu.begin_compute(move enc)?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.set_compute_pipeline(mut pass, pipe)?
+        gpu.Gpu.set_compute_bind_group(mut pass, 0, group)?
+        gpu.Gpu.dispatch(mut pass, gx, gy, 1)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) {
+        abort_compute(move pass)
+        fail e
+    }
+    let next = gpu.Gpu.end_compute(move pass)?
+    let br: Result<(), gpu.Error> = try {
+        gpu.Gpu.barrier(mut next, .All)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if br is .Err(e) {
+        gpu.Gpu.discard_encoder(move next)
+        fail e
+    }
+    next
+}
+
+priv fn bg_tex_storage_buf(
+    src: gpu.Texture, dst: gpu.Texture, ubo: gpu.Buffer, ubo_size: u64,
+) -> gpu.BindGroup needs { gpu.Gpu } fails { gpu.Error } {
+    let b = gpu.Gpu.begin_bind_group()?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_texture(mut b, 0, src)?
+        gpu.Gpu.bind_storage_texture(mut b, 1, dst, .WriteOnly)?
+        gpu.Gpu.bind_buffer(mut b, 2, ubo, 0, ubo_size)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) { gpu.Gpu.discard_bind_group(move b); fail e }
+    gpu.Gpu.build_bind_group(move b)?
+}
+
+priv fn bg_tex_storage_samp(
+    src: gpu.Texture, dst: gpu.Texture, samp: gpu.Sampler,
+) -> gpu.BindGroup needs { gpu.Gpu } fails { gpu.Error } {
+    let b = gpu.Gpu.begin_bind_group()?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_texture(mut b, 0, src)?
+        gpu.Gpu.bind_storage_texture(mut b, 1, dst, .WriteOnly)?
+        gpu.Gpu.bind_sampler(mut b, 2, samp)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) { gpu.Gpu.discard_bind_group(move b); fail e }
+    gpu.Gpu.build_bind_group(move b)?
+}
+
+priv fn bg_tex_storage_buf_samp(
+    src: gpu.Texture, dst: gpu.Texture, ubo: gpu.Buffer, ubo_size: u64, samp: gpu.Sampler,
+) -> gpu.BindGroup needs { gpu.Gpu } fails { gpu.Error } {
+    let b = gpu.Gpu.begin_bind_group()?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_texture(mut b, 0, src)?
+        gpu.Gpu.bind_storage_texture(mut b, 1, dst, .WriteOnly)?
+        gpu.Gpu.bind_buffer(mut b, 2, ubo, 0, ubo_size)?
+        gpu.Gpu.bind_sampler(mut b, 3, samp)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) { gpu.Gpu.discard_bind_group(move b); fail e }
+    gpu.Gpu.build_bind_group(move b)?
+}
+
+priv fn bg_tex_storage_detail_buf(
+    src: gpu.Texture, dst: gpu.Texture, detail: gpu.Texture, ubo: gpu.Buffer, ubo_size: u64,
+) -> gpu.BindGroup needs { gpu.Gpu } fails { gpu.Error } {
+    let b = gpu.Gpu.begin_bind_group()?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_texture(mut b, 0, src)?
+        gpu.Gpu.bind_storage_texture(mut b, 1, dst, .WriteOnly)?
+        gpu.Gpu.bind_texture(mut b, 2, detail)?
+        gpu.Gpu.bind_buffer(mut b, 3, ubo, 0, ubo_size)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) { gpu.Gpu.discard_bind_group(move b); fail e }
+    gpu.Gpu.build_bind_group(move b)?
+}
+
+priv fn bg_tex_storage_detail_buf_samp(
+    src: gpu.Texture, dst: gpu.Texture, detail: gpu.Texture, ubo: gpu.Buffer, ubo_size: u64, samp: gpu.Sampler,
+) -> gpu.BindGroup needs { gpu.Gpu } fails { gpu.Error } {
+    let b = gpu.Gpu.begin_bind_group()?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_texture(mut b, 0, src)?
+        gpu.Gpu.bind_storage_texture(mut b, 1, dst, .WriteOnly)?
+        gpu.Gpu.bind_texture(mut b, 2, detail)?
+        gpu.Gpu.bind_buffer(mut b, 3, ubo, 0, ubo_size)?
+        gpu.Gpu.bind_sampler(mut b, 4, samp)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) { gpu.Gpu.discard_bind_group(move b); fail e }
+    gpu.Gpu.build_bind_group(move b)?
+}
+
+priv fn bg_storage_only(dst: gpu.Texture) -> gpu.BindGroup needs { gpu.Gpu } fails { gpu.Error } {
+    let b = gpu.Gpu.begin_bind_group()?
+    let r: Result<(), gpu.Error> = try {
+        gpu.Gpu.bind_storage_texture(mut b, 0, dst, .WriteOnly)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    if r is .Err(e) { gpu.Gpu.discard_bind_group(move b); fail e }
+    gpu.Gpu.build_bind_group(move b)?
+}
+
+/// Reports the active `gpu.Gpu` backend kind.
+pub fn active_backend() -> gpu.BackendKind needs { gpu.Gpu } {
+    gpu.Gpu.capabilities().backend
+}

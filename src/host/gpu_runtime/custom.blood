@@ -1,0 +1,158 @@
+/// Pure-Blood custom BGRA8 compute-shader dispatcher on `gpu.Gpu` (Metal, Vulkan 1.3, `Gpu.Sim`).
+/// Validates caller-supplied SPIR-V or MSL via `pkg/shader_reflect`, packs the 144-byte
+/// `BmCustomUni` uniform (`src/mac/shader_custom_internal.h`), and dispatches over the clipped
+/// device-pixel rect using group-0 bindings: `0 = frame (rw storage u32[])`, `1 = uniform (144 B)`,
+/// and optional `2 = source snapshot (ro storage u32[])`.
+namespace bloodshot.gpu_rt
+
+priv const CUSTOM_UNI_BYTES: u64 = 144
+
+/// Dispatch parameters for a custom BGRA8 compute shader.
+pub struct CustomDispatchSpec {
+    pub width: u32
+    pub height: u32
+    pub scale: f32 = 1.0
+    pub rect_x: f32 = 0.0
+    pub rect_y: f32 = 0.0
+    pub rect_w: f32 = 0.0
+    pub rect_h: f32 = 0.0
+    pub time_s: f32 = 0.0
+    pub alpha: f32 = 1.0
+    pub zoom: f32 = 1.0
+    pub params: [f32; 16] = [0.0; 16]
+    pub change: [f32; 5] = [0.0; 5]
+    pub workgroup: [u32; 3] = [16, 16, 1]
+    pub bind_source_snapshot: bool = false
+}
+
+/// Validates and dispatches a custom compute shader in place over tight BGRA8 `bgra`.
+pub fn dispatch_custom_bgra(
+    format: gpu.ShaderFormat,
+    shader_bytes: [u8],
+    entry: str,
+    spec: CustomDispatchSpec,
+    mut bgra: [u8],
+) -> PassTiming needs { gpu.Gpu } fails { bloodshot.Error } {
+    if spec.width == 0 || spec.height == 0 || spec.width > 16384 || spec.height > 16384 {
+        fail host_error("dispatch_custom_bgra: dimensions must be in 1..=16384")
+    }
+    let need = spec.width.to_u64() * spec.height.to_u64() * 4
+    if bgra.len() < need {
+        fail host_error("dispatch_custom_bgra: BGRA slice shorter than width * height * 4")
+    }
+    if !std.f32.is_finite(spec.scale) || spec.scale <= 0.0 || spec.alpha < 0.004 {
+        return PassTiming {}
+    }
+    let wf = spec.width.to_f32()
+    let hf = spec.height.to_f32()
+    let x0f = std.f32.clamp(std.f32.floor(spec.rect_x * spec.scale), 0.0, wf)
+    let y0f = std.f32.clamp(std.f32.floor(spec.rect_y * spec.scale), 0.0, hf)
+    let x1f = std.f32.clamp(std.f32.ceil((spec.rect_x + spec.rect_w) * spec.scale), 0.0, wf)
+    let y1f = std.f32.clamp(std.f32.ceil((spec.rect_y + spec.rect_h) * spec.scale), 0.0, hf)
+    if x1f <= x0f || y1f <= y0f {
+        return PassTiming {}
+    }
+    let x0 = x0f.to_u32()
+    let y0 = y0f.to_u32()
+    let rw = (x1f - x0f).to_u32()
+    let rh = (y1f - y0f).to_u32()
+
+    match format {
+        .Spirv => {
+            let _ = shader_reflect.validate_spirv_module(
+                shader_bytes, entry, shader_reflect.StageMask.compute(), .Some(spec.workgroup),
+            ) catch {
+                _ => fail host_error("dispatch_custom_bgra: invalid SPIR-V module for '$entry'")
+            }
+        }
+        .Msl => {
+            shader_reflect.validate_msl_bytes(
+                shader_bytes, entry, shader_reflect.StageMask.compute(),
+            ) catch {
+                _ => fail host_error("dispatch_custom_bgra: invalid MSL module for '$entry'")
+            }
+        }
+        _ => fail host_error("dispatch_custom_bgra: unsupported shader format ${std.text.show(format)}")
+    }
+
+    let u = std.bytes.Bytes.with_capacity(CUSTOM_UNI_BYTES)
+    u.push_u32_le(spec.width)
+    u.push_u32_le(spec.height)
+    u.push_u32_le(x0)
+    u.push_u32_le(y0)
+    u.push_u32_le(rw)
+    u.push_u32_le(rh)
+    u.push_u32_le(spec.width)
+    u.push_u32_le(std.f32.to_bits(spec.scale))
+    u.push_u32_le(std.f32.to_bits(spec.time_s))
+    u.push_u32_le(std.f32.to_bits(spec.alpha))
+    u.push_u32_le(std.f32.to_bits(spec.rect_x))
+    u.push_u32_le(std.f32.to_bits(spec.rect_y))
+    u.push_u32_le(std.f32.to_bits(spec.rect_w))
+    u.push_u32_le(std.f32.to_bits(spec.rect_h))
+    for p in spec.params { u.push_u32_le(std.f32.to_bits(p)) }
+    u.push_u32_le(std.f32.to_bits(spec.zoom))
+    for c in spec.change { u.push_u32_le(std.f32.to_bits(c)) }
+    let uni_bytes = u.into_vec()
+
+    let ns = try {
+        let shader = gpu.Gpu.compile_shader(format, shader_bytes)?
+        defer gpu.Gpu.destroy_shader(move shader)
+        let pipe = gpu.Gpu.create_compute_pipeline_with(shader, entry, gpu.ComputePipelineDesc {
+            workgroup_x: spec.workgroup[0]
+            workgroup_y: spec.workgroup[1]
+            workgroup_z: spec.workgroup[2]
+            push_constant_bytes: 0
+            binding_mode: .Grouped
+        })?
+        defer gpu.Gpu.destroy_compute_pipeline(move pipe)
+
+        let frame_buf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+            size: need
+            usage: gpu.BufferUsage.from_bits(gpu.BUF_STORAGE | gpu.BUF_COPY_DST | gpu.BUF_COPY_SRC)
+            memory: .HostVisible
+        })?
+        defer gpu.Gpu.destroy_buffer(move frame_buf)
+        gpu.Gpu.write_buffer(mut frame_buf, 0, bgra[0..need])?
+
+        let uni_buf = create_uniform_buffer(uni_bytes.view_of())?
+        defer gpu.Gpu.destroy_buffer(move uni_buf)
+
+        let snap_size = if spec.bind_source_snapshot { need } else { 16u64 }
+        let snap_buf = gpu.Gpu.create_buffer(gpu.BufferDesc {
+            size: snap_size
+            usage: gpu.BufferUsage.from_bits(gpu.BUF_STORAGE | gpu.BUF_COPY_DST)
+            memory: .HostVisible
+        })?
+        defer gpu.Gpu.destroy_buffer(move snap_buf)
+        if spec.bind_source_snapshot {
+            gpu.Gpu.write_buffer(mut snap_buf, 0, bgra[0..need])?
+        }
+
+        let bgb = gpu.Gpu.begin_bind_group()?
+        let br: Result<(), gpu.Error> = try {
+            gpu.Gpu.bind_buffer(mut bgb, 0, frame_buf, 0, need)?
+            gpu.Gpu.bind_buffer(mut bgb, 1, uni_buf, 0, CUSTOM_UNI_BYTES)?
+            if spec.bind_source_snapshot {
+                gpu.Gpu.bind_buffer(mut bgb, 2, snap_buf, 0, need)?
+            }
+            .Ok(())
+        } catch { e => .Err(e) }
+        if br is .Err(e) { gpu.Gpu.discard_bind_group(move bgb); fail e }
+        let group = gpu.Gpu.build_bind_group(move bgb)?
+        defer gpu.Gpu.destroy_bind_group(move group)
+
+        let enc = gpu.Gpu.begin_encoder()?
+        let enc2 = run_one_dispatch(
+            move enc, pipe, group,
+            ceil_div_u32(rw, spec.workgroup[0]),
+            ceil_div_u32(rh, spec.workgroup[1]),
+        )?
+        let gpu_ns = submit_and_wait(move enc2)?
+        let _ = gpu.Gpu.read_buffer(frame_buf, 0, mut bgra[0..need])?
+        gpu_ns
+    } catch {
+        e => fail gpu_error("dispatch_custom_bgra", e)
+    }
+    PassTiming { gpu_ns: ns, dispatches: 1 }
+}

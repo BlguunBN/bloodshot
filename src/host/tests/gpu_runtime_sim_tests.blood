@@ -1,0 +1,218 @@
+/// Deterministic, zero-hardware `Gpu.Sim` and `shader_reflect` unit tests for `bloodshot.gpu_rt`.
+/// Verifies every embedded SPIR-V 1.5 and MSL 3.0 shader module, dispatch counts, zero leaked
+/// linear GPU handles across every pass, input validation, and fault-injection cleanup.
+namespace bloodshot.gpu_rt
+
+priv fn assert_no_leaks() needs { gpu.SimGpuTape } {
+    assert gpu.SimGpuTape.live_buffers() == 0
+    assert gpu.SimGpuTape.live_textures() == 0
+    assert gpu.SimGpuTape.live_shaders() == 0
+    assert gpu.SimGpuTape.live_pipelines() == 0
+    assert gpu.SimGpuTape.live_bind_builders() == 0
+    assert gpu.SimGpuTape.live_bind_groups() == 0
+    assert gpu.SimGpuTape.live_encoders() == 0
+    assert gpu.SimGpuTape.live_samplers() == 0
+    assert gpu.SimGpuTape.live_query_sets() == 0
+    assert gpu.SimGpuTape.in_flight_fences() == 0
+}
+
+priv fn all_kernels() -> [Kernel; 15] {
+    [
+        .BloomExtract, .BloomReduce, .BloomExpand,
+        .PsfReduce, .PsfExpand,
+        .CinemaExtract, .CinemaBlur, .CinemaToothBake, .CinemaResolve,
+        .AperturePeaks, .ApertureBlades, .ApertureMoments,
+        .LayerBlur, .LayerComp,
+        .ParticleEval,
+    ]
+}
+
+test "gpu_rt.sim: all 15 embedded kernels decode and pass SPIR-V and MSL reflection" {
+    for k in all_kernels() {
+        let spv = decode_kernel(k, .Spirv)?
+        assert spv.len() >= 20 && (spv.len() % 4) == 0
+        let msl = decode_kernel(k, .Msl)?
+        assert msl.len() > 64
+    }
+}
+
+test "gpu_rt.sim: cinema display Gaussian, pyramid, and tooth paths leak zero handles" {
+    provide { gpu.Gpu.Sim } {
+        let w: u32 = 64
+        let h: u32 = 48
+        let n = w.to_u64() * h.to_u64() * 4
+        let frame = Vec.filled<u8>(n, 128u8)
+
+        // No-op grade must not dispatch anything.
+        let t0 = cinema_apply(bloodshot.gpu.CinemaGrade.none(), mut frame.items.slice_mut(0, n), w, h)?
+        assert t0.dispatches == 0
+        assert_no_leaks()
+
+        // Gaussian bloom + vignette + grain (apple_dark).
+        let t1 = cinema_apply(bloodshot.gpu.CinemaGrade.apple_dark(), mut frame.items.slice_mut(0, n), w, h)?
+        assert t1.dispatches >= 1
+        assert_no_leaks()
+
+        // Dual-Kawase pyramid bloom + anamorphic stretch + print tooth.
+        let pyr = bloodshot.gpu.CinemaGrade {
+            bloom_threshold: 0.4
+            bloom_intensity: 0.5
+            halation_intensity: 0.2
+            bloom_radius_px: 18.0
+            pyramid_bloom: true
+            anamorphic_stretch: 1.5
+            print_tooth: 0.4
+            vignette: 0.2
+            grain: 0.03
+            grain_seed: 7
+        }
+        let t2 = cinema_apply(pyr, mut frame.items.slice_mut(0, n), w, h)?
+        assert t2.dispatches >= 5
+        assert_no_leaks()
+
+        // Validation errors.
+        let bad_dim = try {
+            let _ = cinema_post_bgra(mut frame.items.slice_mut(0, n), 16385, 1, pyr.gpu_params(1.0), 0)?
+            false
+        } catch { bloodshot.Error { kind, .. } => kind is .Host }
+        assert bad_dim
+        let bad_len = try {
+            let _ = cinema_post_bgra(mut frame.items.slice_mut(0, n), w, h, [0.0; 10], 0)?
+            false
+        } catch { bloodshot.Error { kind, .. } => kind is .Host }
+        assert bad_len
+        assert_no_leaks()
+    }
+}
+
+test "gpu_rt.sim: cinema linear HDR pyramid+aperture and optical PSF leak zero handles" {
+    provide { gpu.Gpu.Sim } {
+        let w: u32 = 64
+        let h: u32 = 36
+        let plate = Vec.filled<f32>(w.to_u64() * h.to_u64() * 4, 0.25)
+        let celadon_grade = bloodshot.gpu.CinemaGrade {
+            log_contrast: 1.03
+            bloom_threshold: 1.45
+            bloom_intensity: 0.042
+            bloom_radius_px: 18.0
+            vignette: 0.16
+        }
+        let (out, t1) = cinema_post_linear(
+            plate.view_of(), w, h, celadon_grade.gpu_params(h.to_f32()), LinearGradeOptions {},
+        )?
+        assert out.len() == w.to_u64() * h.to_u64() * 4
+        assert t1.dispatches >= 6
+        assert_no_leaks()
+
+        let opt_grade = bloodshot.gpu.CinemaGrade {
+            veiling_fraction: 0.15
+            wing_power: 1.5
+            core_weight: 0.4
+            exposure_ev: 0.5
+            sensor_curve: 0.5
+        }
+        let (out2, t2) = cinema_post_linear(
+            plate.view_of(), w, h, opt_grade.gpu_params(h.to_f32()), LinearGradeOptions { half_plate: false },
+        )?
+        assert out2.len() == out.len()
+        assert t2.dispatches >= 5
+        assert_no_leaks()
+
+        // Standalone optics_linear on odd dimensions (exercises odd-width B8/B9 path).
+        let ow: u32 = 33
+        let oh: u32 = 19
+        let on = ow.to_u64() * oh.to_u64() * 4
+        let oplate = Vec.filled<f32>(on, 1.0)
+        let t3 = optics_linear(
+            mut oplate.items.slice_mut(0, on), ow, oh,
+            OpticalPsfSpec { veiling: 0.2, wing_power: 1.4, core_weight: 0.3 },
+        )?
+        assert t3.dispatches >= 4
+        assert_no_leaks()
+    }
+}
+
+test "gpu_rt.sim: layer compositor, particle eval, and custom shader leak zero handles" {
+    provide { gpu.Gpu.Sim } {
+        let w: u32 = 40
+        let h: u32 = 24
+        let n = w.to_u64() * h.to_u64() * 4
+        let dst = Vec.filled<u8>(n, 64u8)
+        let lay = Vec.filled<u8>(n, 0u8)
+        // Empty layer is a no-op.
+        let te = layer_composite(
+            bloodshot.gpu.LayerTransform.identity(),
+            mut dst.items.slice_mut(0, n), lay.view_of(), w, h, 1.0,
+        )?
+        assert te.dispatches == 0
+
+        // Non-empty layer, sharp + blurred.
+        lay[40] = 255u8; lay[41] = 255u8; lay[42] = 255u8; lay[43] = 255u8
+        let ts = layer_composite(
+            bloodshot.gpu.LayerTransform.identity().faded(0.5).blended(.Screen),
+            mut dst.items.slice_mut(0, n), lay.view_of(), w, h, 1.0,
+        )?
+        assert ts.dispatches == 1
+        let bp = bloodshot.gpu.LayerTransform.identity().moved(1.5, -0.5).gpu_params(1.0, h.to_f32())
+        bp[8] = 2.0
+        let tb = layer_composite_bgra(
+            mut dst.items.slice_mut(0, n), lay.view_of(), w, h, bp,
+        )?
+        assert tb.dispatches == 3
+        assert_no_leaks()
+
+        // Particle packet ABI is 944 bytes and evaluates cleanly.
+        let pkt = bloodshot.ParticleGpuPacket {
+            timing: [1, 0, 500_000_000, 2_000_000_000, 0, 0, 100u64 << 32, 300]
+            values: [0.0; 48]
+            forces: bloodshot.ParticleForces {}
+        }
+        assert pack_particle_packet(pkt).len() == 944
+        let (insts, tp) = eval_particles_gpu(pkt, 0.05)?
+        assert insts.len() == 300 && tp.dispatches == 1
+        assert_no_leaks()
+
+        // Custom shader rejects malformed SPIR-V without leaking.
+        let bad_spv = try {
+            let _ = dispatch_custom_bgra(
+                .Spirv, [1u8, 2u8, 3u8, 4u8], "main",
+                CustomDispatchSpec { width: w, height: h, rect_w: 16.0, rect_h: 16.0 },
+                mut dst.items.slice_mut(0, n),
+            )?
+            false
+        } catch { bloodshot.Error { kind, .. } => kind is .Host }
+        assert bad_spv
+        assert_no_leaks()
+    }
+}
+
+test "gpu_rt.sim: fault injection on CreateTexture and Submit leaks zero handles" {
+    provide { gpu.Gpu.Sim } {
+        let w: u32 = 32
+        let h: u32 = 32
+        let n = w.to_u64() * h.to_u64() * 4
+        let frame = Vec.filled<u8>(n, 200u8)
+        let g = bloodshot.gpu.CinemaGrade.crimson_halation()
+
+        gpu.SimGpuTape.inject_fault(.CreateTexture, 2, 1)
+        let f1 = try {
+            let _ = cinema_apply(g, mut frame.items.slice_mut(0, n), w, h)?
+            false
+        } catch { bloodshot.Error { kind, .. } => kind is .Host }
+        assert f1
+        assert_no_leaks()
+
+        gpu.SimGpuTape.inject_fault(.Submit, 1, 1)
+        let f2 = try {
+            let _ = cinema_apply(g, mut frame.items.slice_mut(0, n), w, h)?
+            false
+        } catch { bloodshot.Error { kind, .. } => kind is .Host }
+        assert f2
+        assert_no_leaks()
+
+        // Subsequent call succeeds cleanly.
+        let ok = cinema_apply(g, mut frame.items.slice_mut(0, n), w, h)?
+        assert ok.dispatches >= 1
+        assert_no_leaks()
+    }
+}

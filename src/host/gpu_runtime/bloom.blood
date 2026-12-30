@@ -1,0 +1,405 @@
+/// Pure-Blood dual-Kawase HDR bloom pyramid (7 levels, `Rgba16Float`) and radiometric Moffat
+/// optical PSF pyramid (9 levels, `Rgba32Float`), mirroring `src/mac/bloom_mac.m` and replacing
+/// the duplicated CPU `src/linux/bloom.c` path on `gpu.Gpu` (Metal, Vulkan 1.3, and `Gpu.Sim`).
+namespace bloodshot.gpu_rt
+
+priv const BLOOM_LEVELS: u64 = 7
+priv const PSF_LEVELS: u64 = 9
+priv const OPTICAL_WING_MIN: f32 = 1.01
+priv const OPTICAL_WING_MAX: f32 = 6.0
+
+/// Parameters for the dual-Kawase HDR bloom pyramid (`bs_bloom_encode`).
+@derive(Copy)
+pub struct BloomSpec {
+    pub threshold: f32 = 1.0
+    pub knee: f32 = 0.5
+    pub hal_threshold: f32 = 0.0
+    pub hal_knee: f32 = 0.0
+    pub sigma: f32 = 12.0
+    pub stretch: f32 = 0.0
+    pub hal_spread: f32 = 0.0
+    pub linear: bool = false
+}
+
+/// Parameters for the radiometric 9-level B8/B9 Moffat optical PSF (`bs_optical_psf_encode`).
+@derive(Copy)
+pub struct OpticalPsfSpec {
+    pub veiling: f32 = 0.0
+    pub wing_power: f32 = 2.0
+    pub core_weight: f32 = 0.0
+}
+
+priv fn destroy_textures(move xs: Vec<gpu.Texture>) needs { gpu.Gpu } {
+    xs.drain_with { move t => gpu.Gpu.destroy_texture(move t) }
+}
+
+priv fn destroy_buffers(move xs: Vec<gpu.Buffer>) needs { gpu.Gpu } {
+    xs.drain_with { move b => gpu.Gpu.destroy_buffer(move b) }
+}
+
+priv fn destroy_groups(move xs: Vec<gpu.BindGroup>) needs { gpu.Gpu } {
+    xs.drain_with { move g => gpu.Gpu.destroy_bind_group(move g) }
+}
+
+/// Encodes and submits the dual-Kawase bloom pyramid over `src` (`src_w x src_h`), returning the
+/// newly allocated half-resolution `Rgba16Float` bloom texture (RGB = additive radiance,
+/// A = red-sensitive halation response). Caller owns and destroys the returned texture.
+priv fn run_bloom_pyramid(
+    src: gpu.Texture,
+    src_w: u32,
+    src_h: u32,
+    spec: BloomSpec,
+    samp: gpu.Sampler,
+    p_extract: gpu.ComputePipeline,
+    p_reduce: gpu.ComputePipeline,
+    p_expand: gpu.ComputePipeline,
+    mut dispatches: u32,
+) -> (gpu.Texture, u32, u32, Option<u64>) needs { gpu.Gpu } fails { gpu.Error } {
+    let max_lvl = (BLOOM_LEVELS - 1).to_f32()
+    let rgb_depth = std.f32.min(std.f32.log2(std.f32.max(2.0, spec.sigma)), max_lvl)
+    let hs = if std.f32.is_finite(spec.hal_spread) {
+        std.f32.clamp(spec.hal_spread, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let hal_depth = if hs > 0.0 {
+        std.f32.min(std.f32.log2(std.f32.max(2.0, spec.sigma * (1.0 + 3.0 * hs))), max_lvl)
+    } else {
+        rgb_depth
+    }
+    let depth = std.f32.max(rgb_depth, hal_depth)
+    let w0 = (src_w + 1) / 2
+    let h0 = (src_h + 1) / 2
+    let dims_w: Vec<u32> = [w0]
+    let dims_h: Vec<u32> = [h0]
+    let w = w0
+    let h = h0
+    let n: u64 = 0
+    while n.to_f32() < depth && (w > 1 || h > 1) && n + 1 < BLOOM_LEVELS {
+        w = (w + 1) / 2
+        h = (h + 1) / 2
+        dims_w.push(w)
+        dims_h.push(h)
+        n += 1
+    }
+
+    let down: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+    defer destroy_textures(move down)
+    let up: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+    defer destroy_textures(move up)
+    let ubos: Vec<gpu.Buffer> = Vec.new_linear<gpu.Buffer>()
+    defer destroy_buffers(move ubos)
+    let groups: Vec<gpu.BindGroup> = Vec.new_linear<gpu.BindGroup>()
+    defer destroy_groups(move groups)
+
+    let out_tex = create_rw_texture(w0, h0, .Rgba16Float, true)?
+    let out_res: Result<Option<u64>, gpu.Error> = try {
+        if n == 0 {
+            let sep_hal = spec.hal_threshold > 0.0
+            let key_bytes = pack_f32s([
+                spec.threshold, spec.knee,
+                if spec.linear { 1.0 } else { 0.0 },
+                if sep_hal { 1.0 } else { 0.0 },
+                if sep_hal { spec.hal_threshold } else { 0.0 },
+                if sep_hal { spec.hal_knee } else { 0.0 },
+                0.0, 0.0,
+            ])
+            let key_buf = create_uniform_buffer(key_bytes.view_of())?
+            defer gpu.Gpu.destroy_buffer(move key_buf)
+            let g0 = bg_tex_storage_buf(src, out_tex, key_buf, 32)?
+            defer gpu.Gpu.destroy_bind_group(move g0)
+            let enc = gpu.Gpu.begin_encoder()?
+            let enc2 = run_one_dispatch(move enc, p_extract, g0, ceil_div_u32(w0, 16), ceil_div_u32(h0, 16))?
+            dispatches += 1
+            .Ok(submit_and_wait(move enc2)?)
+        } else {
+            for i in 0..=n {
+                down.push_linear(create_rw_texture(dims_w[i], dims_h[i], .Rgba16Float, false)?)
+            }
+            for i in 1..n {
+                up.push_linear(create_rw_texture(dims_w[i], dims_h[i], .Rgba16Float, false)?)
+            }
+            let sep_hal = spec.hal_threshold > 0.0
+            let key_bytes = pack_f32s([
+                spec.threshold, spec.knee,
+                if spec.linear { 1.0 } else { 0.0 },
+                if sep_hal { 1.0 } else { 0.0 },
+                if sep_hal { spec.hal_threshold } else { 0.0 },
+                if sep_hal { spec.hal_knee } else { 0.0 },
+                0.0, 0.0,
+            ])
+            let key_idx = ubos.len_linear()
+            ubos.push_linear(create_uniform_buffer(key_bytes.view_of())?)
+            groups.push_linear(bg_tex_storage_buf(src, down[0], ubos[key_idx], 32)?)
+
+            for i in 0..n {
+                let g_red = bg_tex_storage_samp(down[i], down[i + 1], samp)?
+                groups.push_linear(move g_red)
+            }
+
+            let hmix = if hs > 0.0 { 0.94 + 0.035 * hs } else { 0.94 }
+            let k = n
+            while k > 0 {
+                k -= 1
+                let rw = std.f32.clamp(rgb_depth - k.to_f32(), 0.0, 1.0)
+                let hw = if hs > 0.0 { std.f32.clamp(hal_depth - k.to_f32(), 0.0, 1.0) } else { rw }
+                let mb = pack_f32s([rw, spec.stretch, hw, hmix])
+                let ui = ubos.len_linear()
+                ubos.push_linear(create_uniform_buffer(mb.view_of())?)
+                let g_exp = if k + 1 == n {
+                    if k == 0 {
+                        bg_tex_storage_detail_buf_samp(down[n], out_tex, down[0], ubos[ui], 16, samp)?
+                    } else {
+                        bg_tex_storage_detail_buf_samp(down[n], up[k - 1], down[k], ubos[ui], 16, samp)?
+                    }
+                } else if k == 0 {
+                    bg_tex_storage_detail_buf_samp(up[0], out_tex, down[0], ubos[ui], 16, samp)?
+                } else {
+                    bg_tex_storage_detail_buf_samp(up[k], up[k - 1], down[k], ubos[ui], 16, samp)?
+                }
+                groups.push_linear(move g_exp)
+            }
+
+            let enc = gpu.Gpu.begin_encoder()?
+            let gi: u64 = 0
+            enc = run_one_dispatch(move enc, p_extract, groups[gi], ceil_div_u32(dims_w[0], 16), ceil_div_u32(dims_h[0], 16))?
+            gi += 1
+            dispatches += 1
+            for i in 0..n {
+                enc = run_one_dispatch(move enc, p_reduce, groups[gi], ceil_div_u32(dims_w[i + 1], 16), ceil_div_u32(dims_h[i + 1], 16))?
+                gi += 1
+                dispatches += 1
+            }
+            let u = n
+            while u > 0 {
+                u -= 1
+                enc = run_one_dispatch(move enc, p_expand, groups[gi], ceil_div_u32(dims_w[u], 16), ceil_div_u32(dims_h[u], 16))?
+                gi += 1
+                dispatches += 1
+            }
+            .Ok(submit_and_wait(move enc)?)
+        }
+    } catch { e => .Err(e) }
+    match out_res {
+        .Ok(ns) => (out_tex, w0, h0, ns)
+        .Err(e) => {
+            gpu.Gpu.destroy_texture(move out_tex)
+            fail e
+        }
+    }
+}
+
+/// Runs the radiometric 9-level B8/B9 Moffat optical PSF over `src` (`src_w x src_h`), returning a
+/// newly allocated `Rgba32Float` texture of size `src_w x src_h`. Requires `spec.veiling > 0` and
+/// `(src_w > 1 || src_h > 1)`.
+priv fn run_optical_psf(
+    src: gpu.Texture,
+    src_w: u32,
+    src_h: u32,
+    spec: OpticalPsfSpec,
+    p_down: gpu.ComputePipeline,
+    p_up: gpu.ComputePipeline,
+    mut dispatches: u32,
+) -> (gpu.Texture, Option<u64>) needs { gpu.Gpu } fails { gpu.Error } {
+    let fraction = std.f32.clamp(spec.veiling, 0.0, 1.0)
+    let beta = std.f32.clamp(spec.wing_power, OPTICAL_WING_MIN, OPTICAL_WING_MAX).to_f64()
+    let core = std.f32.clamp(spec.core_weight, 0.0, 1.0).to_f64()
+    let alpha = 4.0 * src_h.to_f64() / 1080.0
+    let mass: Vec<f64> = []
+    let prev_w: Vec<u32> = []
+    let prev_h: Vec<u32> = []
+    let next_w: Vec<u32> = []
+    let next_h: Vec<u32> = []
+    let total: f64 = 0.0
+    let lw = src_w
+    let lh = src_h
+    let n: u64 = 0
+    while n < PSF_LEVELS && (lw > 1 || lh > 1) {
+        let nw = (lw + 1) / 2
+        let nh = (lh + 1) / 2
+        prev_w.push(lw)
+        prev_h.push(lh)
+        next_w.push(nw)
+        next_h.push(nh)
+        lw = nw
+        lh = nh
+        let shift = (2 * (n + 1)).to_u32()
+        let v = 1.5 * ((1u64 << shift) - 1).to_f64()
+        let a = alpha * alpha / (2.0 * v)
+        let m = std.f64.pow(a, beta - 1.0) * std.f64.exp(-a)
+        mass.push(m)
+        total += m
+        n += 1
+        if core == 1.0 { break }
+    }
+
+    let temps: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+    defer destroy_textures(move temps)
+    let lows: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+    defer destroy_textures(move lows)
+    let ups: Vec<gpu.Texture> = Vec.new_linear<gpu.Texture>()
+    defer destroy_textures(move ups)
+    let ubos: Vec<gpu.Buffer> = Vec.new_linear<gpu.Buffer>()
+    defer destroy_buffers(move ubos)
+    let groups: Vec<gpu.BindGroup> = Vec.new_linear<gpu.BindGroup>()
+    defer destroy_groups(move groups)
+
+    let out_tex = create_rw_texture(src_w, src_h, .Rgba32Float, true)?
+    let res: Result<Option<u64>, gpu.Error> = try {
+        for i in 0..n {
+            temps.push_linear(create_rw_texture(next_w[i], prev_h[i], .Rgba32Float, false)?)
+            lows.push_linear(create_rw_texture(next_w[i], next_h[i], .Rgba32Float, false)?)
+            if i > 0 {
+                ups.push_linear(create_rw_texture(prev_w[i], prev_h[i], .Rgba32Float, false)?)
+            }
+        }
+        let h_ubo = create_uniform_buffer(pack_f32s([0.0, 1.0, 0.0, 0.0]).view_of())?
+        defer gpu.Gpu.destroy_buffer(move h_ubo)
+        let v_ubo = create_uniform_buffer(pack_f32s([1.0, 1.0, 0.0, 0.0]).view_of())?
+        defer gpu.Gpu.destroy_buffer(move v_ubo)
+        for i in 0..n {
+            let gh = if i == 0 {
+                bg_tex_storage_buf(src, temps[0], h_ubo, 16)?
+            } else {
+                bg_tex_storage_buf(lows[i - 1], temps[i], h_ubo, 16)?
+            }
+            groups.push_linear(move gh)
+            groups.push_linear(bg_tex_storage_buf(temps[i], lows[i], v_ubo, 16)?)
+        }
+        for i in 0..n {
+            mass[i] = mass[i] * (1.0 - core) / total
+        }
+        mass[0] = mass[0] + core
+        let tail = mass[n - 1]
+        let k = n
+        while k > 0 {
+            k -= 1
+            let sum = if k > 0 { tail + mass[k - 1] } else { tail }
+            let mix_y = (tail / sum).to_f32()
+            let mix_z = if k > 0 { 0.0f32 } else { fraction }
+            let mi = ubos.len_linear()
+            ubos.push_linear(create_uniform_buffer(pack_f32s([0.0, mix_y, mix_z, 0.0]).view_of())?)
+            let gv = if k + 1 == n {
+                bg_tex_storage_detail_buf(lows[n - 1], temps[k], lows[n - 1], v_ubo, 16)?
+            } else {
+                bg_tex_storage_detail_buf(ups[k], temps[k], ups[k], v_ubo, 16)?
+            }
+            groups.push_linear(move gv)
+            let gh = if k == 0 {
+                bg_tex_storage_detail_buf(temps[0], out_tex, src, ubos[mi], 16)?
+            } else {
+                bg_tex_storage_detail_buf(temps[k], ups[k - 1], lows[k - 1], ubos[mi], 16)?
+            }
+            groups.push_linear(move gh)
+            tail = sum
+        }
+
+        let enc = gpu.Gpu.begin_encoder()?
+        let gi: u64 = 0
+        for i in 0..n {
+            enc = run_one_dispatch(move enc, p_down, groups[gi], ceil_div_u32(next_w[i], 16), ceil_div_u32(prev_h[i], 16))?
+            gi += 1
+            enc = run_one_dispatch(move enc, p_down, groups[gi], ceil_div_u32(next_w[i], 16), ceil_div_u32(next_h[i], 16))?
+            gi += 1
+            dispatches += 2
+        }
+        let u = n
+        while u > 0 {
+            u -= 1
+            enc = run_one_dispatch(move enc, p_up, groups[gi], ceil_div_u32(next_w[u], 16), ceil_div_u32(prev_h[u], 16))?
+            gi += 1
+            enc = run_one_dispatch(move enc, p_up, groups[gi], ceil_div_u32(prev_w[u], 16), ceil_div_u32(prev_h[u], 16))?
+            gi += 1
+            dispatches += 2
+        }
+        .Ok(submit_and_wait(move enc)?)
+    } catch { e => .Err(e) }
+    match res {
+        .Ok(ns) => (out_tex, ns)
+        .Err(e) => {
+            gpu.Gpu.destroy_texture(move out_tex)
+            fail e
+        }
+    }
+}
+
+/// Applies the radiometric optical PSF in place to a tight linear RGBA32F plate (`w x h`),
+/// mirroring `bloodshot_optics_linear` (42-float optical path, `Rgba16Float` input quantization
+/// preserved for parity with the macOS Metal bench).
+pub fn optics_linear(
+    mut rgba: [f32], w: u32, h: u32, spec: OpticalPsfSpec,
+) -> PassTiming needs { gpu.Gpu } fails { bloodshot.Error } {
+    if w == 0 || h == 0 || w > 16384 || h > 16384 {
+        fail host_error("optics_linear: dimensions must be in 1..=16384")
+    }
+    let need = w.to_u64() * h.to_u64() * 4
+    if rgba.len() != need {
+        fail host_error("optics_linear: expected $need floats, got ${rgba.len()}")
+    }
+    if !(spec.veiling > 0.0 && spec.veiling <= 1.0)
+        || !(spec.wing_power >= OPTICAL_WING_MIN && spec.wing_power <= OPTICAL_WING_MAX)
+        || !(spec.core_weight >= 0.0 && spec.core_weight <= 1.0) {
+        fail host_error("optics_linear: optical PSF parameters out of range")
+    }
+    if w == 1 && h == 1 {
+        return PassTiming {}
+    }
+    let p_down = compile_kernel(.PsfReduce)?
+    defer gpu.Gpu.destroy_compute_pipeline(move p_down)
+    let p_up = compile_kernel(.PsfExpand)?
+    defer gpu.Gpu.destroy_compute_pipeline(move p_up)
+
+    let dispatches: u32 = 0
+    let ns = try {
+        let in_layout = make_row_layout(w, h, 8)?
+        let in_f16 = pack_f32_to_f16_bytes(rgba)
+        let stage_in = create_upload_staging(in_f16.view_of(), in_layout)?
+        defer gpu.Gpu.destroy_buffer(move stage_in)
+        let src_tex = create_sampled_texture(w, h, .Rgba16Float)?
+        defer gpu.Gpu.destroy_texture(move src_tex)
+
+        let up_enc = gpu.Gpu.begin_encoder()?
+        let ur: Result<(), gpu.Error> = try {
+            gpu.Gpu.copy_buf_to_tex(mut up_enc, stage_in, 0, in_layout, src_tex)?
+            gpu.Gpu.barrier(mut up_enc, .All)?
+            .Ok(())
+        } catch { e => .Err(e) }
+        if ur is .Err(e) { gpu.Gpu.discard_encoder(move up_enc); fail e }
+        let _ = submit_and_wait(move up_enc)?
+
+        let (out_tex, psf_ns) = run_optical_psf(src_tex, w, h, spec, p_down, p_up, mut dispatches)?
+        defer gpu.Gpu.destroy_texture(move out_tex)
+
+        let out_layout = make_row_layout(w, h, 16)?
+        let stage_out = gpu.Gpu.create_buffer(gpu.BufferDesc {
+            size: out_layout.total_bytes()
+            usage: gpu.BufferUsage.from_bits(gpu.BUF_MAP_READ | gpu.BUF_COPY_DST)
+            memory: .Readback
+        })?
+        defer gpu.Gpu.destroy_buffer(move stage_out)
+
+        let dl_enc = gpu.Gpu.begin_encoder()?
+        let dr: Result<(), gpu.Error> = try {
+            gpu.Gpu.copy_tex_to_buf(mut dl_enc, out_tex, stage_out, 0, out_layout)?
+            .Ok(())
+        } catch { e => .Err(e) }
+        if dr is .Err(e) { gpu.Gpu.discard_encoder(move dl_enc); fail e }
+        let _ = submit_and_wait(move dl_enc)?
+
+        let raw = Vec.filled<u8>(out_layout.total_bytes(), 0u8)
+        let _ = gpu.Gpu.read_buffer(stage_out, 0, mut raw.items.slice_mut(0, out_layout.total_bytes()))?
+        let bpr = out_layout.aligned_bpr()
+        let row_f = w.to_u64() * 4
+        for y in 0..h.to_u64() {
+            let src_off = y * bpr
+            let dst_off = y * row_f
+            for i in 0..row_f {
+                rgba[dst_off + i] = std.f32.from_bits(std.bytes.load_u32_le(raw.view_of(), src_off + i * 4))
+            }
+        }
+        psf_ns
+    } catch {
+        e => fail gpu_error("optics_linear", e)
+    }
+    PassTiming { gpu_ns: ns, dispatches }
+}
