@@ -110,6 +110,7 @@ priv fn run_proof(args: Vec<str>) needs {
                 std.Malformed { .. } => fail bloodshot.err(bloodshot.ErrorKind.Cli, "invalid --iters value")
                 std.Overflow => fail bloodshot.err(bloodshot.ErrorKind.Cli, "--iters overflow")
             }
+            if v > std.u32.MAX.to_u64() { fail bloodshot.err(bloodshot.ErrorKind.Cli, "--iters overflow") }
             iters = if v == 0 { 1 } else { v.to_u32() }
             i += 2
         } else {
