@@ -415,6 +415,7 @@ Studio
   ./scripts/bloodshot probe [--json] [--section NAME]  Inspect engine limits, materials, transfer and camera
   ./scripts/bloodshot frames cut.mp4 --at 0,34,90 --out picks.png --json  Labeled contact sheet
   ./scripts/bloodshot frames cut.mp4 --around f34 --out strip.png --json  Neighboring frames and audio peaks
+  ./scripts/bloodshot frames cut.mp4 --raw gray8 --size 320x180 --from f0 --to f500 --out - [--meta meta.json]  Stream raw gray8/rgb24 frames
   ./scripts/bloodshot review cut.mp4 --around f34 --span 4 --out strip.png [--json]  Frames and audio peaks
   ./scripts/bloodshot review a.json --compare b.json --around @cut --out pair.png --json  Match project frames
   ./scripts/bloodshot review a.json --frames 25,90,125 --crop 640,320,400,300 --out detail.png  Full-size details
