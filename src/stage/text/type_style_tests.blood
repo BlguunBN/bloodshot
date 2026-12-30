@@ -253,7 +253,7 @@ test "bloodshot.type: draw_text_styled honors loose and static >96 tracked glyph
 priv const FT_LINES: [str; 7] = [
     "bgrep", "27.19x FASTER", "To AVOID Wavy, Type.", "ZERO UNSAFE", "fn main() -> u64 { 0 }", "a — b · c → d…", "W",
 ]
-priv const FT_SIZES: [f32; 5] = [11.0, 24.0, 40.0, 96.0, 220.0]
+priv const FT_SIZES: [f32; 6] = [11.0, 24.0, 24.015625, 40.0, 96.0, 220.0]
 
 /// The widest gap, over the test lines and sizes, between what `t` computes and what CoreText
 /// measures: the advance and every character boundary.

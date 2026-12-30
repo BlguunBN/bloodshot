@@ -4,7 +4,7 @@
 //   - font_register_slice maps a .ttf/.otf/.ttc/.otc file path (with optional #PostScriptName)
 //     into user slot 16..255 (IDWriteFontFile -> IDWriteFontFace); directories, unreadable files,
 //     and missing or ambiguous PostScript names are rejected without changing the slot.
-//   - text_metrics_buf is DWRITE_FONT_METRICS at the same 1/16 pt size bucket the Linux
+//   - text_metrics_buf is DWRITE_FONT_METRICS at the same 1/64 pt size bucket the Linux
 //     (FreeType) and macOS (CoreText) hosts use: ascent, descent, leading, cap height,
 //     x height, in points.
 //   - text_advance / text_ink_buf / text_offsets shape the UTF-8 line with
@@ -162,11 +162,8 @@ static void bs_init_defaults(void) {
                   L"Cambria", L"Georgia");
 }
 
-// The Linux host's size bucket: whole 1/16 pt under 16 pt, then 1/8, 1/4, 1/2.
 static float bs_win_size(float pt) {
-  unsigned units = (unsigned)lroundf(pt * 16.0f);
-  unsigned step = units < 256 ? 1u : units < 512 ? 2u : units < 1024 ? 4u : 8u;
-  return (float)(((units + step / 2) / step) * step) / 16.0f;
+  return fminf(65535.0f, fmaxf(1.0f, roundf(pt * 64.0f))) / 64.0f;
 }
 
 // Caller holds bs_lock exclusively.

@@ -90,9 +90,7 @@ uint32_t bloodshot_font_register_slice(const uint8_t *p, uint64_t n,
   return 1;
 }
 float bs_text_bucket(float pt) {
-  unsigned units = lroundf(pt * 16);
-  unsigned step = units < 256 ? 1 : units < 512 ? 2 : units < 1024 ? 4 : 8;
-  return ((units + step / 2) / step) * step / 16.f;
+  return fminf(65535.0f, fmaxf(1.0f, roundf(pt * 64.0f))) / 64.0f;
 }
 FT_Face bs_linux_face(uint32_t i, float size) {
   if (i >= 256 || !init() || !isfinite(size) || size <= 0 || size > 4096)
