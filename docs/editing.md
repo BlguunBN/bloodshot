@@ -479,25 +479,7 @@ as `shotA` and `shotB`, save this `edit.json` beside them:
 # Send JSON lines on stdin, e.g. {"at":47}, {"at":48}, {"at":47}
 ./scripts/bloodshot project render edit.json --engine linear --codec exr -o delivery --no-audio
 ./scripts/bloodshot project freeze edit.json -o frozen_takes
-./scripts/bloodshot project freeze edit.json -o review --used-only --media a
 ```
-
-By default `freeze` seals the full declared source, including handles for later
-trimming. `--used-only` uses the linear renderer's frame selection across the
-whole edit for each selected top-level live source. It skips unused sources,
-combines repeated pictures, and requests the sorted source frames once per
-source with the usual producer cache and session checks. The limit is 100,000
-distinct requested pictures per source in this mode.
-
-For example, `frame_origin: 1`, `frames: 12`, `in: 4`, `duration: 3` seals
-`frame_0005.exr` through `frame_0007.exr` with `available: [5,8]`. Import
-`review/a/take.json` with `project import-take` to start a three-picture
-project at `in: 0`. If cuts or retiming leave gaps, each continuous run gets
-its own validated `review/a/from_<first>/take.json`. The JSON receipt lists
-these under `takes.a.runs` with individual `take`, `available`, `frames` and
-`manifest_sha256` fields; cache and render counts cover the source as a whole.
-As with a full freeze, the bundles contain source pictures. The original
-timeline, effects, and sound remain in `edit.json`.
 
 * `in` is a zero-based picture index. The native sequence clock applies slips,
   trims, reverse, holds and ramps before adding `frame_origin` (default 1).
@@ -544,6 +526,29 @@ camera leaves sibling cameras in the same scene file cached and undoing an edit
 hits the persistent EXR cache with zero renders. On `project render`, Bloodshot
 preflights the exact needed frames and batches them through `RenderSequence`.
 Replies include `cache_stats`, `stream_renders`, `stream_cached` and `frame_hash`.
+
+### Freeze only the pictures used by an edit
+
+By default `freeze` seals the full declared source, including handles for later
+trimming. To keep only the pictures the linear renderer selects for source `a`:
+
+```sh
+./scripts/bloodshot project freeze edit.json -o review --used-only --media a
+```
+
+`--used-only` skips unused top-level live sources, combines repeated pictures,
+and requests the sorted frames once per source with the usual producer cache
+and session checks. The limit is 100,000 distinct pictures per source.
+
+For example, `frame_origin: 1`, `frames: 12`, `in: 4`, `duration: 3` seals
+`frame_0005.exr` through `frame_0007.exr` with `available: [5,8]`. Import
+`review/a/take.json` with `project import-take` to start a three-picture
+project at `in: 0`. If cuts or retiming leave gaps, each continuous run gets
+its own validated `review/a/from_<first>/take.json`. The JSON receipt lists
+these under `takes.a.runs` with individual `take`, `available`, `frames` and
+`manifest_sha256` fields; cache and render counts cover the source as a whole.
+As with a full freeze, the bundles contain source pictures. The original
+timeline, effects, and sound remain in `edit.json`.
 
 The `BKU1` wire codec and IPC helpers live in `src/project/plate/plate_wire*.blood` and
 `src/project/plate/plate_ipc.blood`.
