@@ -101,7 +101,7 @@ static NSString *reveal_msl(unsigned moving) {
     };
     static NSString *body;
     if (!body) body = bs_embed_msl(k_body, sizeof(k_body));
-    return [NSString stringWithFormat:@"%@\n%@", bs_trace_traversal_msl(moving), body];
+    return [@[bs_trace_traversal_msl(moving), body, bs_trace_winding()] componentsJoinedByString:@"\n"];
 }
 
 bool bs_trace_reveal_apply(id<MTLCommandBuffer> cb, BsAccel tree, const BsTrace *frame,

@@ -178,7 +178,8 @@ auto guide_hit(Pinhole scene,
         uint i=q.get_candidate_instance_id(), p=q.get_candidate_primitive_id();
         uint a=objects[i].label.x, b=objects[hit.instance_id].label.x;
         if (a>b || (a==b && p>=hit.primitive_id)) continue;
-        if (has_alpha && !covered(ray_coverage(scene.coverage,slab),objects[i],p,q.get_candidate_triangle_barycentric_coord())) continue;
+        if (has_alpha && !covered(ray_coverage(scene.coverage,slab),objects[i],p,
+            q.get_candidate_triangle_barycentric_coord(),q.get_candidate_ray_direction(),.5f)) continue;
         hit.instance_id=i;
         hit.primitive_id=p;
         hit.triangle_barycentric_coord=q.get_candidate_triangle_barycentric_coord();

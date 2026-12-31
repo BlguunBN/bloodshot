@@ -403,7 +403,7 @@ bool bs_plume_shadow_tree(id<MTLCommandBuffer> cb, const BsTrace *frame, const u
     NSMutableArray<BsAccel> *compact = [NSMutableArray array];
     MTLAccelerationStructureInstanceDescriptor *dst = descData.mutableBytes;
     NSUInteger casters = 0;
-    uint32_t hasGroup = 0u;
+    uint32_t casterFlags = 0u;
     for (NSUInteger j = 0; j < frame->count; ++j) {
         const BsObject *o = objects + j;
         const uint32_t srcMask = moving ? mDesc[j].mask : sDesc[j].mask;
@@ -424,7 +424,8 @@ bool bs_plume_shadow_tree(id<MTLCommandBuffer> cb, const BsTrace *frame, const u
                     memcpy(&dst[j].transformationMatrix.columns[c], &pose.columns[c], 3 * sizeof(float));
             }
             if (o->finish.w == BS_DRAW_INSTANCE && (((uint32_t)o->origin.w >> 1u) & 255u) != 0u)
-                hasGroup = 1u;
+                casterFlags |= 1u;
+            if (bs_culls_backfaces(o)) casterFlags |= 2u;
             ++casters;
         } else {
             // Keep instance_id aligned with frame->objects for shadow_group lookup.
@@ -436,7 +437,7 @@ bool bs_plume_shadow_tree(id<MTLCommandBuffer> cb, const BsTrace *frame, const u
     free(remap);
     if (!casters) return plume_shadow_empty(cb, out, err, cap);
     id<MTLDevice> dev = cb.device;
-    out->meta = simd_make_uint4(1u, ignLo, ignHi, hasGroup);
+    out->meta = simd_make_uint4(1u, ignLo, ignHi, casterFlags);
     if (g_shCache.tree && g_shCache.dev == dev && g_shCache.gen == bank.gen &&
         [g_shCache.descs isEqualToData:descData] && [g_shCache.blas isEqualToArray:compact]) {
         out->tree = g_shCache.tree; out->blas = g_shCache.blas; return true;
@@ -473,6 +474,9 @@ void bs_plume_shadow_bind(id<MTLCommandBuffer> cb, id<MTLComputeCommandEncoder> 
     [ce setBytes:&sh->meta length:sizeof(sh->meta) atIndex:5];
     bs_maps_bind(ce);
     [ce setBytes:sh->lightObj length:sizeof(sh->lightObj) atIndex:7];
+    const BsTraceBank bank = bs_trace_bank();
+    [ce setBuffer:bank.vertices ?: objects offset:0 atIndex:8];
+    [ce setBuffer:bank.indices ?: objects offset:0 atIndex:9];
 }
 
 #pragma GCC visibility pop

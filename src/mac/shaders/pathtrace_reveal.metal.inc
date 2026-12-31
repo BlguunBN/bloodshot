@@ -19,6 +19,11 @@ struct Object {
     uint4 span, label;
 };
 static_assert(sizeof(Object) == 496, "Object ABI mismatch");
+constant bool has_srt=true, has_instance_motion=true;
+float3x3 object_basis(device const Object &,float);
+inline bool culls_backfaces(device const Object &);
+inline float3 local_direction(device const Object &,float3,float);
+inline bool front_face(device const Vertex *,device const uint *,device const Object &,uint,float3,float);
 
 struct RevealUniform {
     float4 eye;    // xyz = eye, w = slope
@@ -169,6 +174,35 @@ kernel void pass_reveal(acceleration_structure<WORLD_TAGS> tree [[buffer(0)]],
         float3 dir = normalize(axis);
         ray r(eye, dir, 0.0f, INFINITY);
         auto hit = reveal_intersect(q, r, tree, 1u, 0.5f);
+        while (hit.type == intersection_type::triangle) {
+            device const Object &candidate = objects[hit.instance_id];
+            if (!culls_backfaces(candidate) || front_face(vertices, indices, candidate,
+                hit.primitive_id, local_direction(candidate, dir, .5f), .5f)) break;
+#if MOVING
+            r.min_distance = as_type<float>(as_type<uint>(abs(hit.distance)) + 1u);
+            hit = reveal_intersect(q, r, tree, 1u, .5f);
+#else
+            // A rejected shell may share a plane with a visible triangle.
+            intersection_params params;
+            params.assume_geometry_type(geometry_type::triangle);
+            params.force_opacity(forced_opacity::non_opaque);
+            intersection_query<triangle_data,instancing> iq(r,tree,1u,params);
+            while (iq.next()) {
+                device const Object &o = objects[iq.get_candidate_instance_id()];
+                if (!culls_backfaces(o) || front_face(vertices, indices, o,
+                    iq.get_candidate_primitive_id(), iq.get_candidate_ray_direction(), .5f))
+                    iq.commit_triangle_intersection();
+            }
+            hit.type = iq.get_committed_intersection_type();
+            if (hit.type == intersection_type::triangle) {
+                hit.instance_id = iq.get_committed_instance_id();
+                hit.primitive_id = iq.get_committed_primitive_id();
+                hit.distance = iq.get_committed_distance();
+                hit.triangle_barycentric_coord = iq.get_committed_triangle_barycentric_coord();
+            }
+            break;
+#endif
+        }
         if (hit.type == intersection_type::none) continue;
 
         hits += 1.0f;
@@ -206,18 +240,16 @@ kernel void pass_reveal(acceleration_structure<WORLD_TAGS> tree [[buffer(0)]],
                 lc = 0.5f * (lc + float3(end_v[tri[2]].p));
             }
 #endif
-            float3 bx = o.x.xyz, by = o.y.xyz, bz = o.z.xyz, bo = o.origin.xyz;
+            float3x3 basis = object_basis(o, .5f);
+            float3 bo = o.origin.xyz;
 #if MOVING
             if (o.closeOrigin.w > 0.0f) {
-                bx = 0.5f * (bx + o.closeX.xyz);
-                by = 0.5f * (by + o.closeY.xyz);
-                bz = 0.5f * (bz + o.closeZ.xyz);
                 bo = 0.5f * (bo + o.closeOrigin.xyz);
             }
 #endif
-            float3 wa = bx * la.x + by * la.y + bz * la.z + bo;
-            float3 wb = bx * lb.x + by * lb.y + bz * lb.z + bo;
-            float3 wc = bx * lc.x + by * lc.y + bz * lc.z + bo;
+            float3 wa = basis * la + bo;
+            float3 wb = basis * lb + bo;
+            float3 wc = basis * lc + bo;
             float3 e1 = wb - wa, e2 = wc - wa;
             float3 ng = cross(e1, e2);
             float ng2 = dot(ng, ng);

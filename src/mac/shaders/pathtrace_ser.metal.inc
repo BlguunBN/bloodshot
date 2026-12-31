@@ -90,7 +90,8 @@ inline float sample_coverage_alpha(device const Vertex *vertices,device const ui
 }
 
 // Each triangle gets one stable draw per ray, independent of traversal order.
-bool covered(Coverage c,device const Object &o,uint primitive,float2 bc) {
+bool covered(Coverage c,device const Object &o,uint primitive,float2 bc,float3 localDir,float time) {
+    if (culls_backfaces(o) && !front_face(c.vertices,c.indices,o,primitive,localDir,time)) return false;
     uint binding=alpha_binding(o);
     if (!binding) return true;
     float alpha=sample_coverage_alpha(c.vertices,c.indices,*c.bank,o,binding,primitive,bc);
@@ -116,7 +117,7 @@ visible_hit_alpha(ray r,RayScene<instance_acceleration_structure> s,uint mask,bo
         uint i=iq.get_candidate_instance_id();
         uint p=iq.get_candidate_primitive_id();
         float2 bc=iq.get_candidate_triangle_barycentric_coord();
-        if (covered(cov,s.objects[i],p,bc)) {
+        if (covered(cov,s.objects[i],p,bc,iq.get_candidate_ray_direction(),0.f)) {
             iq.commit_triangle_intersection();
             if (any_hit) break;
         }
@@ -179,8 +180,10 @@ inline auto visible_hit(Query q,ray r,RayScene<Tree> s,uint mask,float time,bool
     auto hit=intersect_ray(q,r,s.tree,mask,time);
     if (has_alpha) {
         Coverage cov=ray_coverage(s.coverage,r);
-        while (hit.type==intersection_type::triangle &&
-               !covered(cov,s.objects[hit.instance_id],hit.primitive_id,hit.triangle_barycentric_coord)) {
+        while (hit.type==intersection_type::triangle) {
+            device const Object &o=s.objects[hit.instance_id];
+            if (covered(cov,o,hit.primitive_id,hit.triangle_barycentric_coord,
+                        local_direction(o,r.direction,time),time)) break;
             r.min_distance=as_type<float>(as_type<uint>(abs(hit.distance))+1u);
             if (r.min_distance>r.max_distance) { hit.type=intersection_type::none; break; }
             hit=intersect_ray(q,r,s.tree,mask,time);
@@ -222,7 +225,14 @@ inline bool is_null_medium_raw(device const MapBank *bank, device const Object &
 // The guard band is for pruning alone; even a one-ulp lead wins outright.
 [[intersection(triangle, triangle_data, WORLD_TAGS)]]
 bool first_face(uint i [[instance_id]], uint p [[primitive_id]], float t [[distance]],
+                float3 localDir [[direction]],
+#if DEFORMING
+                float time [[time]],
+#endif
                 float2 uv [[barycentric_coord]], ray_data HitOrder &best [[payload]]) {
+#if !DEFORMING
+    constexpr float time=0.f;
+#endif
 #if MOVING && defined(BS_SURFACE_ONLY) && !BS_SURFACE_ONLY
     if (best.nullBank && is_null_medium_raw(best.nullBank, best.objects[i])) return false;
 #endif
@@ -237,7 +247,7 @@ bool first_face(uint i [[instance_id]], uint p [[primitive_id]], float t [[dista
                 return false;
         }
     }
-    if (best.coverage.bank && !covered(best.coverage,best.objects[i],p,uv)) return false;
+    if (best.coverage.bank && !covered(best.coverage,best.objects[i],p,uv,localDir,time)) return false;
     best.nearest=PathHit{i,p,t,uv};
     return false;
 }
@@ -334,7 +344,7 @@ inline bool null_medium_solid_hit(World world, device const Object *objects,
                 continue;
         }
         float2 bc = q.get_candidate_triangle_barycentric_coord();
-        if (has_alpha && !covered(cov, objects[i], p, bc)) continue;
+        if (has_alpha && !covered(cov, objects[i], p, bc, q.get_candidate_ray_direction(), 0.f)) continue;
         best = PathHit{i, p, t, bc};
         bestFront = q.is_candidate_triangle_front_facing();
         found = true;

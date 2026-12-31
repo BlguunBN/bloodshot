@@ -277,7 +277,9 @@ static uint64_t features(const BsTrace *frame, bool *outAlpha, bool *outSphereEm
         panes|=m->finish.w==BS_DRAW_PANE || m->finish.w==BS_DRAW_OPTICAL_SHELL ||
             (m->finish.w==BS_DRAW_INSTANCE && ((uint32_t)m->origin.w & BS_DRAW_TRANSPARENT_SHADOWS_BIT)!=0u);
         dispersion|=m->medium.w>1 && m->optic.z>0;
-        alpha|=bs_alpha_binding(m)!=0;
+        // Both coverage tests need candidate traversal, including the tie table
+        // and nearest-first motion shadows. Neither can use the split opaque TLAS.
+        alpha|=bs_alpha_binding(m)!=0 || (i<frame->count && bs_culls_backfaces(m));
         holdout|=fabsf(m->pbr.w)>BS_DRAW_HOLDOUT_BIT;
         medium|=(m->medium.w>1 || m->finish.w==BS_DRAW_STAR) && bs_scatter_rate(m)>0;
         water|=m->x.w>0;

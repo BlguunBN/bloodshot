@@ -47,7 +47,7 @@ static uint32_t strip_count_alpha(const BsTrace *frame) {
         const BsObject *m = list + i;
         if (m->finish.w == BS_DRAW_LENS || m->finish.w == BS_DRAW_CRYO || m->finish.w == BS_DRAW_FOG)
             continue;
-        if (bs_alpha_binding(m) != 0.f) ++n;
+        if (bs_alpha_binding(m) != 0.f || bs_culls_backfaces(m)) ++n;
     }
     return n;
 }
