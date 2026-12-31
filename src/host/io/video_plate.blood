@@ -46,6 +46,17 @@ priv fn hash_video_samples(seed: FrameHash, videos: [VideoSample]) -> FrameHash 
     h
 }
 
+priv fn select_sequence_slots(w: u32, h: u32, candidates: u64, images: [ui.engine.ImageInst]) needs { Host } {
+    if std.os.target() is .Linux { Host.canvas_sequence_slots(w, h, candidates, images) }
+}
+
+// Keep the target guard outside deferred blocks so non-Linux builds can
+// discard the Linux-only foreign call before lowering deferred cleanup.
+priv fn release_sequence_pins() -> u64 needs { Host } {
+    if std.os.target() is .Linux { return Host.canvas_release_sequences() }
+    0u64
+}
+
 // Only a lone sequence image can bypass the UI raster. Exclude other layer
 // contents before binding so they cannot displace a full-frame picture's pin.
 // The native canvas checks the raster rect, UV, clip and tint against its draw rule.

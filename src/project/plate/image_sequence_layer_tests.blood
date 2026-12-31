@@ -16,7 +16,7 @@ test "image_sequence: only full-frame slots pin pictures and release between tap
         let window = ui.Window.open(16.0, 16.0, "sequence pins", ui.tokens.Theme.Dark,
             ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer window.close()
-        defer { let _ = Host.canvas_release_sequences() }
+        defer { let _ = release_sequence_pins() }
         let stage = Stage.new(CompiledTimeline.empty(NS_PER_S))
         let v = ui.View.new<PreviewMsg>(64, 16.0, 16.0)
         let full = ui.Rect.new(0.0, 0.0, 16.0, 16.0)
@@ -41,11 +41,11 @@ test "image_sequence: only full-frame slots pin pictures and release between tap
             let candidates = sequence_candidates(stage)
             assert candidates == (if tap == 2 { 3u64 } else { 15u64 })
             canvas_begin(0, false, 0.0, 0, true)?
-            Host.canvas_sequence_slots(16u32, 16u32, candidates, stage.images.view_of())
+            select_sequence_slots(16u32, 16u32, candidates, stage.images.view_of())
             bind_video_samples(mut window, 0, stage.videos.view_of())?
             let expected = if tap == 0 { 4u64 } else if tap == 1 { 15u64 } else { 0u64 }
-            assert Host.canvas_release_sequences() == expected
-            assert Host.canvas_release_sequences() == 0
+            assert release_sequence_pins() == expected
+            assert release_sequence_pins() == 0
         }
     }
 }
@@ -66,7 +66,7 @@ test "image_sequence: Linux shares alternating pictures within a tap and recheck
         let window = ui.Window.open(16.0, 16.0, "alternating pins", ui.tokens.Theme.Dark,
             ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
         defer window.close()
-        defer { let _ = Host.canvas_release_sequences() }
+        defer { let _ = release_sequence_pins() }
         let stage = Stage.new(CompiledTimeline.empty(NS_PER_S))
         let v = ui.View.new<PreviewMsg>(64, 16.0, 16.0)
         stage.begin()
@@ -78,7 +78,7 @@ test "image_sequence: Linux shares alternating pictures within a tap and recheck
         }
         for tap in 0..3 {
             canvas_begin(0, false, 0.0, 0, true)?
-            Host.canvas_sequence_slots(16u32, 16u32, sequence_candidates(stage), stage.images.view_of())
+            select_sequence_slots(16u32, 16u32, sequence_candidates(stage), stage.images.view_of())
             for i in 0..4 {
                 if tap == 2 && i == 2 {
                     // Different byte length even on a coarse timestamp filesystem.
@@ -89,7 +89,7 @@ test "image_sequence: Linux shares alternating pictures within a tap and recheck
             }
             // Last slots of distinct allocations: A and B end at 3 and 4.
             // A different handle or changed A also leaves the original at 1.
-            assert Host.canvas_release_sequences() == (if tap == 0 { 12u64 } else { 13u64 })
+            assert release_sequence_pins() == (if tap == 0 { 12u64 } else { 13u64 })
         }
     }
 }
