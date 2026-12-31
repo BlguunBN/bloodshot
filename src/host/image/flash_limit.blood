@@ -385,9 +385,9 @@ priv fn feather_mask(raw: [f32], w: u64, h: u64, feather_px: u32, join_radius: u
     }
     let out = dilate_max_plane(root.view_of(), w, h, feather_px.to_u64())
     if join_radius > 0u64 {
-        // Reuse the root buffer for the horizontal pass before cubing the result.
-        smooth_contrast_joins(out.view_of(), w, 1u64, join_radius, mut root)
-        smooth_contrast_joins(root.view_of(), h, w, join_radius, mut out)
+        let line: Vec<f64> = Vec.filled(std.num.max(w, h), 0.0)
+        smooth_contrast_joins(mut out, w, 1u64, join_radius, mut line)
+        smooth_contrast_joins(mut out, h, w, join_radius, mut line)
     }
     for i in 0..n {
         let hv = out[i]
