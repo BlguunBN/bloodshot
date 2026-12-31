@@ -112,7 +112,7 @@ test "bloodshot.gpu: round null medium clips scattering shadows and camera absor
             for mode in ["cpu", "wgpu"] {
                 let out = reexec_self_with_env(
                     ["BLOODSHOT_AOV_DIR", "BLOODSHOT_AOV", "BLOODSHOT_SPP", "BLOODSHOT_BOUNCES", "BLOODSHOT_ADAPTIVE_ERROR"],
-                    [("BLOODSHOT_TRACE", mode), ("BLOODSHOT_GPU_INFO", "1"), ("BLOODSHOT_WGPU_PARITY_ROLE", "round:$mode")],
+                    [("BLOODSHOT_TRACE", mode.clone()), ("BLOODSHOT_GPU_INFO", "1"), ("BLOODSHOT_WGPU_PARITY_ROLE", "round:$mode")],
                 )?
                 if !(out.status is std.sys.Exit.Code { code: 0u8 }) {
                     fail err(ErrorKind.Host, "round medium $mode failed: ${out.stdout} ${out.stderr}")
