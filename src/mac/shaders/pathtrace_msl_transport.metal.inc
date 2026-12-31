@@ -220,16 +220,10 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
         // up to the interface and restart at surfDepth zero. Later exterior
         // bounces already handle extinction at the hit or environment miss.
         bool eyeAir=has_volumetrics && cam.air.x+cam.air.y>0.f && !surfDepth;
-        if (eyeAir || (write_primary && primary && !surfDepth)) {
-            float seg=hit.instance_id==~0u ? cam.air.w : hit.distance;
-            if (eyeAir)
-                weight*=air_transmittance_bounded(cam,extra,r.origin,r.direction,
-                    min(seg,max(0.f,cam.air.w-aired)),airKey);
-            if (write_primary && primary) {
-                eyeRay.distance=hit.instance_id==~0u ? 1e30f : aired+hit.distance;
-                if (eyeAir) eyeRay.transmission=lum(weight);
-                else if (!depth) eyeRay.transmission=1.f;
-            }
+        AirSegment air={&cam,eyeAir ? &extra : nullptr,max(0.f,cam.air.w-aired),airKey};
+        if (write_primary && primary && !surfDepth) {
+            eyeRay.distance=hit.instance_id==~0u ? 1e30f : aired+hit.distance;
+            if (!depth) eyeRay.transmission=1.f;
         }
         float4 volHit = float4(0.0f);
         if (has_panes || has_thermal || has_cryo || (has_local_light && localLight.w>0)) {
@@ -251,7 +245,7 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
                 write_primary && primary && !surfDepth ? &eyeRay.transmission : nullptr,
                 (has_local_light && extra.fog0.x>0.f) ? &extra : nullptr,hazy ? aired : fogDist,fogOp,env,cdf,
                 (has_thermal && primary && !surfDepth) ? &volTr : nullptr,
-                eyeAir ? &extra : nullptr,aired);
+                air);
             if (last_pdf==0.f) shadow_hits=0u;
             if (write_light_groups) lg_add(lg,0u,(result.glossy+glint)-prevPane);
             if (!wasRefl && reflectedPane) { last_gloss=float3(1.f); guideChain=false; }
@@ -270,6 +264,9 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
                     else if (volHit.w > 0.0f) { guide.normal = volHit.xyz; guide.depth = aired + volHit.w; }
                 }
             }
+        } else if (eyeAir) {
+            weight*=air_to(air,r,hit.instance_id==~0u ? cam.air.w : hit.distance);
+            if (write_primary && primary) eyeRay.transmission=lum(weight);
         }
 #if !BS_SURFACE_ONLY
         if (has_hetero_medium && !has_null_medium_tlas && inside<0 && analytic_null_media(bank)) {

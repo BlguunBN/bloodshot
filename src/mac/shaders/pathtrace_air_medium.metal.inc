@@ -211,6 +211,18 @@ float air_transmittance_bounded(constant Camera &cam,constant TraceExtra &extra,
     uint taps=uint(clamp(ceil(min(dist*cam.dust.z,22*tau*max(cam.dust.y,cam.extent.w))),2.f,8.f));
     return air_segment_bounded(cam,extra,p,d,dist,seed,taps);
 }
+// Source samples share a density rotation and the remaining distance budget
+// on this leg. A null extra disables air for already-accounted indirect rays.
+struct AirSegment {
+    constant Camera *cam;
+    constant TraceExtra *extra;
+    float reach;
+    uint2 key;
+};
+inline float air_to(AirSegment air,ray r,float t) {
+    if (!air.extra) return 1.f;
+    return air_transmittance_bounded(*air.cam,*air.extra,r.origin,r.direction,min(t,air.reach),air.key);
+}
 float air_transmittance_ext(constant Camera &cam,constant TraceExtra &extra,float3 p,float3 d,float length,uint2 seed) {
     if (!has_volumetrics || cam.air.x+cam.air.y==0) return 1;
     if (extra.air0.z==0.f && extra.air1.x==0.f && extra.air1.y==0.f)
@@ -555,7 +567,7 @@ void mist_segment(device const Object *objects,float2 fields,ray r,float end,flo
                   constant float4 *excl=nullptr,uint exclCount=0u,
                   constant TraceExtra *fogExtra=nullptr,uint lightCount=0u,
                   float fogDist=0.f,float fogOp=0.f,
-                  float3 skyHaze=float3(0.f),float skyBlend=0.f) {
+                  float3 skyHaze=float3(0.f),float skyBlend=0.f,AirSegment air={}) {
     float3 tau=0, source=0;
     for (uint j=0;j<uint(fields.y);++j) {
         device const Object &o=objects[uint(fields.x)+j];
@@ -569,6 +581,7 @@ void mist_segment(device const Object *objects,float2 fields,ray r,float end,flo
             float3 fin=analytic_fog(*fogExtra,objects,lightCount,r.origin,r.direction,tMid,fop,fogDist,fogOp,skyHaze,skyBlend);
             if (fop>0.f) src=mix(src,fin,fop);
         }
+        if (air.extra && peak(optical)>0.f) src*=air_to(air,r,tMid);
         tau+=optical;
         source+=optical*src;
     }

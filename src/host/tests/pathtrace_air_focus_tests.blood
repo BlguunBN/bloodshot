@@ -9,8 +9,8 @@ priv fn glowing_bulb(ball: MeshId, panel: MeshId, shot: str, haze: bool, frame: 
     let focus = if shot == "sharp" || shot == "moving" { 2.0f32 } else { 8.0f32 }
     let camera = Camera3D.photograph(black, bulb, focus, 0.024, 0.050, 1.4)
     let air = if haze { Air3D { sigma_s: 0.06 } } else { Air3D {} }
-    let temporal: Option<Temporal3D> = if shot == "history" {
-        .Some(Temporal3D { frame, history: 3u32, spatial_passes: 1u32 })
+    let temporal: Option<Temporal3D> = if shot == "history" || shot == "history wall" {
+        .Some(Temporal3D { frame, history: 6u32, spatial_passes: 1u32 })
     } else { .None }
     scene.begin(camera, Trace3D { spp: 128u32, air, temporal })
     let glow = Material3D { albedo: black, base_ior: 1.0, emission: v3(5.0, 5.0, 5.0) }
@@ -19,23 +19,21 @@ priv fn glowing_bulb(ball: MeshId, panel: MeshId, shot: str, haze: bool, frame: 
     } else {
         scene.instance(ball, Transform3D.at(bulb), glow)
     }
-    if shot == "wall" {
+    if shot == "wall" || shot == "history wall" {
         scene.instance(panel, Transform3D.at(v3(0.0, 0.0, -10.0)).scaled(30.0, 30.0, 1.0),
             Material3D { albedo: black, base_ior: 1.0 })
     }
     scene
 }
 
-priv fn integrated_bulb_energy(shot: str, haze: bool) -> f32 needs { Host } fails { Error } {
+priv fn integrated_bulb_energy(shot: str, haze: bool, history: u64) -> f32 needs { Host } fails { Error } {
     let geometry = Geometry3D {}
     let ball = geometry.add(Mesh3D.sphere(0.02, 3))
     let panel = geometry.add(Mesh3D.panel())
-    let scene = glowing_bulb(ball, panel, shot, haze, 2u64)
-    if shot == "history" {
-        for age in 0u64..2u64 {
-            let prev = glowing_bulb(ball, panel, shot, haze, 1u64 - age)
-            assert append_previous(mut scene, prev)
-        }
+    let scene = glowing_bulb(ball, panel, shot, haze, 6u64)
+    for age in 0u64..history {
+        let prev = glowing_bulb(ball, panel, shot, haze, 5u64 - age)
+        assert append_previous(mut scene, prev)
     }
     let px = trace_size(geometry, scene, 96u32, 64u32)?
     let sum = 0.0f32
@@ -46,13 +44,77 @@ priv fn integrated_bulb_energy(shot: str, haze: bool) -> f32 needs { Host } fail
 test "bloodshot.gpu: Air3D attenuates a 2 m bulb independently of focus, motion and background" {
     provide { Host, std.sys.SystemStdio } {
         let expected = std.f32.exp(-0.06 * 2.0)
-        for shot in ["sharp", "defocused", "wall", "moving", "history"] {
-            if shot == "history" && std.os.target_os() != 1u8 { continue }
-            let clear = integrated_bulb_energy(shot, false)?
+        for (shot, history) in [
+            ("sharp", 0u64), ("defocused", 0u64), ("wall", 0u64), ("moving", 0u64),
+            ("history", 0u64), ("history", 6u64), ("history wall", 6u64),
+        ] {
+            if (shot == "history" || shot == "history wall") && std.os.target_os() != 1u8 { continue }
+            let clear = integrated_bulb_energy(shot, false, history)?
             assert clear > 0.0
-            let share = integrated_bulb_energy(shot, true)? / clear
-            std.sys.Stdio.eprintln("Air3D bulb $shot: $share (expected $expected)")
+            let share = integrated_bulb_energy(shot, true, history)? / clear
+            std.sys.Stdio.eprintln("Air3D bulb $shot history=$history: $share (expected $expected)")
             assert (share - expected).abs() < 0.03
+        }
+    }
+}
+
+// Red isolates the source. In the mist shot, blue simultaneously measures
+// the full 40 m sky path through the same pixels.
+priv fn source_energy(shot: str, sigma_a: f32) -> (f32, f32) needs { Host } fails { Error } {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let ball = g.add(Mesh3D.sphere(1.0, 2))
+    let s = Scene3D {}
+    let black = v3(0.0, 0.0, 0.0)
+    let camera = Camera3D { eye: black, target: v3(0.0, 0.0, -2.0), focus_distance: 2.0, fov_y_deg: 0.3 }
+    let environment = if shot == "mist" { v3(0.0, 0.0, 1.0) } else { black }
+    s.begin(camera, Trace3D {
+        spp: 16u32, bounces: 2u32, firefly_limit: 0.0, sample_key: .Some(1226u64),
+        air: Air3D { sigma_a }, environment, split_glass: shot == "split",
+    })
+    if shot == "mist" {
+        s.mist(panel, Transform3D.at(v3(0.0, 0.0, -2.0)).scaled(1.0, 1.0, 0.1),
+            Mist3D { extinction: v3(5.0, 5.0, 5.0), source: v3(1.0, 0.0, 0.0) })
+    } else if shot == "corona" {
+        // The photosphere misses every ray; the emitting column straddles 2 m.
+        s.star(ball, v3(0.08, 0.0, -2.0), Stellar3D {
+            radius: 0.05, radiance: v3(4.0, 4.0, 4.0), corona: Corona3D { electrons: 0.1 },
+        })
+    } else {
+        // The panel is behind the camera. Both front and rear reflections
+        // have a 1 m eye leg followed by a 3 m leg to the emitter.
+        s.pane(panel, Pane3D {
+            center: v3(0.0, 0.0, -1.0), u: v3(4.0, 0.0, 0.0), v: v3(0.0, 4.0, 0.0),
+            thickness: 0.005, ior: 1.5,
+        })
+        s.instance(panel, Transform3D.at(v3(0.0, 0.0, 2.0)).yaw(std.f32.PI).scaled(4.0, 4.0, 1.0),
+            Material3D { albedo: black, base_ior: 1.0, emission: v3(5.0, 0.0, 0.0) })
+    }
+    let px = trace_size(g, s, 16u32, 16u32)?
+    let red = 0.0f32
+    let blue = 0.0f32
+    for i in 0..256u64 {
+        red += px[4*i]
+        blue += px[4*i+2]
+    }
+    (red, blue)
+}
+
+test "bloodshot.gpu: Air3D follows reflected lamps and foreground emission independently of sky" {
+    if std.os.target_os() != 1u8 { return }
+    provide { Host, std.sys.SystemStdio } {
+        for (shot, distance) in [("pane", 4.0f32), ("split", 4.0f32), ("mist", 2.0f32), ("corona", 2.0f32)] {
+            let (clear, sky) = source_energy(shot, 0.0)?
+            let (dim, far) = source_energy(shot, 0.1)?
+            assert clear > 0.01
+            let ratio = dim / clear
+            let expected = std.f32.exp(-0.1 * distance)
+            std.sys.Stdio.eprintln("Air3D $shot: $ratio (expected $expected)")
+            assert (ratio - expected).abs() < 0.02
+            if shot == "mist" {
+                assert sky > 0.01
+                assert (far / sky - std.f32.exp(-4.0)).abs() < 0.002
+            }
         }
     }
 }
