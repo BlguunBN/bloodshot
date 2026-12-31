@@ -3,6 +3,7 @@
 // well below the 750-line native file budget.
 #pragma once
 #include "mat_ext.h"
+#include "medium.h"
 
 // Advance through a homogeneous interior medium up to `dist`. Returns true when
 // an in-volume scattering event redirects `r` (caller continues the path loop).
@@ -89,75 +90,71 @@ static inline bool lamp_filter(const World *w,const Material *m) {
       (pt_clear_shadow(w) && m->medium.w>1 && m->optic.z==0);
 }
 
-// The continuation may hit a different lamp from the sampled one. Keep one
-// decision per group-sensitive crossing, bounded by visibility's 32 steps.
-typedef struct { uint8_t group,outer; bool normal,ignored,blocks; } ShadowCrossing;
+// Replay only after the lamp is known: its ignore group affects insertion
+// order and capacity, including the null boxes at the proposal origin.
+typedef enum { ShadowGroup, ShadowBlock, ShadowExit, ShadowEnter } ShadowEvent;
+typedef struct { uint32_t id:30, event:2; float distance; } ShadowCrossing;
 typedef struct {
   unsigned steps, n;
-  uint32_t phase_box; // One-based, like visibility's within argument.
+  uint32_t phase_box;
+  Ray ray;
   ShadowCrossing crossings[32];
 } ShadowHits;
 
-static inline void shadow_reset(ShadowHits *hits,uint32_t phase_box) {
+static inline void shadow_reset(ShadowHits *hits,Ray ray,uint32_t phase_box) {
   hits->steps=hits->n=0;
   hits->phase_box=phase_box;
+  hits->ray=ray;
 }
 
 static inline unsigned shadow_group(const Material *m) {
   return ((unsigned)m->origin.w>>1)&255u;
 }
 
-static inline void shadow_group_hit(ShadowHits *hits,const Material *m,bool blocks) {
-  unsigned group=shadow_group(m);
-  if (group && hits->n<32) hits->crossings[hits->n++]=(ShadowCrossing){.group=group,.blocks=blocks};
+static inline void shadow_cross(ShadowHits *hits,uint32_t id,ShadowEvent event,float distance) {
+  if (hits->n<32) hits->crossings[hits->n++]=(ShadowCrossing){id,event,distance};
 }
 
-static inline bool shadow_overflow(const ShadowHits *hits,unsigned ignore,LampPath *lamp) {
+static inline bool shadow_overflow(const World *w,const ShadowHits *hits,float time,unsigned ignore,LampPath *lamp) {
   // Visibility needs one final traversal to establish a clear path.
   if (hits->steps>=32) return true;
+  if (!hits->n) return false;
+  // Surface visibility never inherits the physical dielectric stack.
+  // Only a refractive phase proposal also supplies a `within` object.
+  Ray r=hits->ray;
+  PtMediumStack st={0};
+  if (w->med_tlas_nulls) st=pt_init_null_media(w,r.o,Shadow,time,ignore);
+  if (hits->phase_box) {
+    uint32_t box=hits->phase_box-1;
+    if (!w->objects[box].null_med) pt_medium_push(&st,box,pt_obj_prio(w->objects+box));
+  }
   unsigned count=0;
   for (unsigned i=0;i<hits->n;i++) {
     ShadowCrossing c=hits->crossings[i];
-    if (ignore && ignore==c.group) {
+    const Object *o=w->objects+c.id;
+    const Material *m=&o->m;
+    if (ignore && ignore==shadow_group(m)) {
       if (*lamp!=NoLampProposal) *lamp=CoveredLamp;
       continue;
     }
-    if (c.blocks) return true;
-    count+=ignore && ignore==c.outer ? c.ignored : c.normal;
+    if (c.event==ShadowBlock) return true;
+    if (c.event==ShadowGroup) continue;
+    bool front=c.event==ShadowEnter;
+    uint8_t prio=pt_obj_prio(o);
+    if (w->med_tlas_nulls && o->null_med) {
+      float t=c.distance,eps=hi(0x1p-19f,t*0x1p-18f);
+      pt_cross_null_medium_shadow(w,c.id,front,r.o,r.d,hi(0,t-eps),t+eps,time,ignore,&st);
+    } else if (!explicit_filter(m)) {
+      if (!front && pt_medium_top(&st)==(int32_t)c.id) pt_medium_remove(&st,c.id);
+    } else if (m->media.w>0) ++count;
+    else {
+      if (!pt_medium_false_boundary(&st,c.id,prio,front) &&
+          fabsf(pt_medium_eta(w->objects,&st,c.id,prio,m->medium.w,front,0.f)-1.f)>=1.e-4f) ++count;
+      pt_medium_step(w->objects,&st,c.id,prio,front);
+    }
+    if (count>8) return true;
   }
-  return count>8;
-}
-
-static inline bool shadow_interface(const World *w,const PtMediumStack *media,int32_t id,uint8_t prio,
-                                    bool front,unsigned ignore,int32_t *outer) {
-  PtMediumStack st={0};
-  for (int i=0;i<media->n;i++) {
-    int32_t obj=media->id[i];
-    if (ignore && shadow_group(&w->objects[obj].m)==ignore) continue;
-    if (w->objects[obj].null_med || explicit_filter(&w->objects[obj].m))
-      pt_medium_push(&st,obj,media->prio[i]);
-  }
-  *outer=front ? pt_medium_top(&st) : pt_medium_after_remove(&st,id);
-  if (pt_medium_false_boundary(&st,id,prio,front)) return false;
-  float eta=pt_medium_eta(w->objects,&st,id,prio,w->objects[id].m.medium.w,front,0.f);
-  return fabsf(eta-1.f)>=1.e-4f;
-}
-
-static inline void shadow_cross(ShadowHits *hits,const World *w,const PtMediumStack *media,
-                                int32_t id,uint8_t prio,bool front) {
-  if (hits->n>=32) return;
-  const Material *m=&w->objects[id].m;
-  ShadowCrossing c={.group=shadow_group(m),.normal=true};
-  if (m->media.w==0) {
-    // Apart from the hit itself, only removing the top enclosing medium
-    // can change the boundary. Drop every member of that group together.
-    int32_t outer;
-    c.normal=shadow_interface(w,media,id,prio,front,0,&outer);
-    if (outer>=0) c.outer=shadow_group(&w->objects[outer].m);
-    if (c.outer && c.outer!=c.group)
-      c.ignored=shadow_interface(w,media,id,prio,front,c.outer,&outer);
-  }
-  hits->crossings[hits->n++]=c;
+  return false;
 }
 
 // Evaluate a thin-wall, rough (GGX VNDF), or smooth dielectric boundary.

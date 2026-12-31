@@ -49,69 +49,65 @@ fn autoClearShadow()->bool {
     return hasGlass && !hasDispersion && cam.quality.z>0. && cam.history.y==0. &&
            cam.limits.x>0. && cam.reuse.z==0. && cam.quality.y>=4.;
 }
-// Resolve coverage for the lamp actually hit. Visibility walks at most 32
-// steps. Entries pack hit and outer groups, two interface bits and a blocker bit.
-struct ShadowHits { steps:u32, n:u32, phaseBox:u32, crossings:array<u32,32>, }
-fn shadowReset(hits:ptr<function,ShadowHits>,phaseBox:u32) {
-    (*hits).steps=0u;(*hits).n=0u;(*hits).phaseBox=phaseBox;
+// Replay with the hit lamp's ignore group, including at stack initialization.
+const shadowGroupOnly=0u;
+const shadowBlock=1u;
+const shadowExit=2u;
+const shadowEnter=3u;
+struct ShadowHits { steps:u32, n:u32, phaseBox:u32, ray:Ray, crossings:array<vec2u,32>, }
+fn shadowReset(hits:ptr<function,ShadowHits>,ray:Ray,phaseBox:u32) {
+    (*hits).steps=0u;(*hits).n=0u;(*hits).phaseBox=phaseBox;(*hits).ray=ray;
 }
 fn shadowGroup(m:Object)->u32 {return (u32(m.offset.w)>>1u)&255u;}
 fn explicitFilter(m:Object)->bool {
     return m.finish.w==0. && (u32(m.offset.w)&512u)!=0u && m.lamp.w>0.;
 }
-fn shadowInterface(media:ptr<function,MediumStack>,id:u32,prio:u32,front:bool,skip:u32)->vec2u {
-    var st=MediumStack();
-    for(var i=0u;i<(*media).n;i++) {
-        let obj=mediumSlotId((*media).id[i]);
-        if(skip!=0u && shadowGroup(objects[obj])==skip) {continue;}
-        if((hasMedTlas && medIsNull(obj)) || explicitFilter(objects[obj])) {mediumPush(&st,obj);}
-    }
-    var outer=mediumTop(&st);
-    if(!front) {outer=mediumAfterRemove(&st,id);}
-    let counts=!mediumFalseBoundary(&st,id,prio,front) && abs(mediumEta(&st,id,prio,objects[id].medium.w,front,0.)-1.)>=1.e-4;
-    return vec2u(select(0u,1u,counts),outer);
-}
-fn shadowCross(hits:ptr<function,ShadowHits>,media:ptr<function,MediumStack>,id:u32,prio:u32,front:bool) {
+fn shadowCross(hits:ptr<function,ShadowHits>,id:u32,kind:u32,t:f32) {
     if((*hits).n>=32u) {return;}
-    let group=shadowGroup(objects[id]);
-    var entry=group|(1u<<16u);
-    if(objects[id].media.w==0.) {
-        // Only removing the top enclosing group can change the IOR pair.
-        let normal=shadowInterface(media,id,prio,front,0u);
-        entry=group|(normal.x<<16u);
-        if(normal.y!=none) {
-            let outer=shadowGroup(objects[normal.y]);
-            if(outer!=0u && outer!=group) {
-                let ignored=shadowInterface(media,id,prio,front,outer);
-                entry|=(outer<<8u)|(ignored.x<<17u);
-            }
-        }
-    }
-    (*hits).crossings[(*hits).n]=entry;
+    (*hits).crossings[(*hits).n]=vec2u((id<<2u)|kind,bitcast<u32>(t));
     (*hits).n++;
 }
-fn shadowGroupHit(hits:ptr<function,ShadowHits>,m:Object,blocks:bool) {
-    let group=shadowGroup(m);
-    if(group!=0u && (*hits).n<32u) {
-        (*hits).crossings[(*hits).n]=group|select(0u,1u<<18u,blocks);
-        (*hits).n++;
-    }
-}
-fn shadowOverflow(hits:ptr<function,ShadowHits>,skip:u32,lamp:ptr<function,u32>)->bool {
+fn shadowOverflow(hits:ptr<function,ShadowHits>,time:f32,skip:u32,lamp:ptr<function,u32>)->bool {
     // Visibility needs one final traversal to establish a clear path.
     if((*hits).steps>=32u) {return true;}
+    if((*hits).n==0u) {return false;}
+    // Surface rays start in null boxes only. A refractive phase proposal
+    // also carries the within object, just as in visibilityMed.
+    let r=(*hits).ray;
+    var st=MediumStack();
+    if(hasMedTlas) {st=medInitNull(r.o,2u,time,skip);}
+    if((*hits).phaseBox!=0u) {
+        let box=(*hits).phaseBox-1u;
+        if(!(hasMedTlas && medIsNull(box))) {mediumPush(&st,box);}
+    }
     var count=0u;
     for(var i=0u;i<(*hits).n;i++) {
         let entry=(*hits).crossings[i];
-        if(skip!=0u && skip==(entry&255u)) {
+        let id=entry.x>>2u;
+        let kind=entry.x&3u;
+        let m=objects[id];
+        if(skip!=0u && skip==shadowGroup(m)) {
             if(*lamp!=noLampProposal) {*lamp=coveredLamp;}
             continue;
         }
-        if((entry&(1u<<18u))!=0u) {return true;}
-        let ignored=skip!=0u && skip==((entry>>8u)&255u);
-        count+=(entry>>select(16u,17u,ignored))&1u;
+        if(kind==shadowBlock) {return true;}
+        if(kind==shadowGroupOnly) {continue;}
+        let front=kind==shadowEnter;
+        if(hasMedTlas && medIsNull(id)) {
+            let t=bitcast<f32>(entry.y);
+            let eps=max(1./524288.,t/262144.);
+            medCrossNullShadow(id,front,r.o,r.d,max(0.,t-eps),t+eps,time,skip,&st);
+        } else if(!explicitFilter(m)) {
+            if(!front && mediumTop(&st)==id) {mediumRemove(&st,id);}
+        } else if(m.media.w>0.) {count++;}
+        else {
+            let prio=objPrio(id);
+            if(!mediumFalseBoundary(&st,id,prio,front) && abs(mediumEta(&st,id,prio,m.medium.w,front,0.)-1.)>=1.e-4) {count++;}
+            mediumStep(&st,id,front);
+        }
+        if(count>8u) {return true;}
     }
-    return count>8u;
+    return false;
 }
 
 // skipped marks ignored casters or a solid filter on a surface-to-lamp sample.
