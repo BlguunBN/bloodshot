@@ -69,6 +69,17 @@ static inline auto reveal_intersect(intersector<triangle_data, instancing> q, ra
     return q.intersect(r, tree, mask);
 }
 #if MOVING
+struct RevealFaces {
+    device const Vertex *vertices;
+    device const uint *indices;
+    device const Object *objects;
+};
+[[intersection(triangle, triangle_data, WORLD_TAGS)]]
+bool first_face(uint i [[instance_id]], uint p [[primitive_id]], float3 localDir [[direction]],
+                ray_data RevealFaces &faces [[payload]]) {
+    device const Object &o=faces.objects[i];
+    return !culls_backfaces(o) || front_face(faces.vertices,faces.indices,o,p,localDir,.5f);
+}
 static inline auto reveal_intersect(intersector<triangle_data, WORLD_TAGS> q, ray r,
                                     acceleration_structure<WORLD_TAGS> tree, uint mask, float t) {
     return q.intersect(r, tree, mask, t);
@@ -128,6 +139,9 @@ static inline float pulse_rim(float dist, float center, float width) {
 }
 
 kernel void pass_reveal(acceleration_structure<WORLD_TAGS> tree [[buffer(0)]],
+#if MOVING
+                        intersection_function_table<triangle_data,WORLD_TAGS> order [[buffer(14)]],
+#endif
                         device const Vertex *vertices [[buffer(1)]],
                         device const uint *indices [[buffer(2)]],
                         device const Object *objects [[buffer(3)]],
@@ -174,34 +188,36 @@ kernel void pass_reveal(acceleration_structure<WORLD_TAGS> tree [[buffer(0)]],
         float3 dir = normalize(axis);
         ray r(eye, dir, 0.0f, INFINITY);
         auto hit = reveal_intersect(q, r, tree, 1u, 0.5f);
-        while (hit.type == intersection_type::triangle) {
+        if (hit.type == intersection_type::triangle) {
             device const Object &candidate = objects[hit.instance_id];
-            if (!culls_backfaces(candidate) || front_face(vertices, indices, candidate,
-                hit.primitive_id, local_direction(candidate, dir, .5f), .5f)) break;
+            if (culls_backfaces(candidate) && !front_face(vertices, indices, candidate,
+                hit.primitive_id, local_direction(candidate, dir, .5f), .5f)) {
 #if MOVING
-            r.min_distance = as_type<float>(as_type<uint>(abs(hit.distance)) + 1u);
-            hit = reveal_intersect(q, r, tree, 1u, .5f);
+                RevealFaces faces={vertices,indices,objects};
+                auto filtered=q;
+                filtered.force_opacity(forced_opacity::non_opaque);
+                hit=filtered.intersect(r,tree,1u,.5f,order,faces);
 #else
-            // A rejected shell may share a plane with a visible triangle.
-            intersection_params params;
-            params.assume_geometry_type(geometry_type::triangle);
-            params.force_opacity(forced_opacity::non_opaque);
-            intersection_query<triangle_data,instancing> iq(r,tree,1u,params);
-            while (iq.next()) {
-                device const Object &o = objects[iq.get_candidate_instance_id()];
-                if (!culls_backfaces(o) || front_face(vertices, indices, o,
-                    iq.get_candidate_primitive_id(), iq.get_candidate_ray_direction(), .5f))
-                    iq.commit_triangle_intersection();
-            }
-            hit.type = iq.get_committed_intersection_type();
-            if (hit.type == intersection_type::triangle) {
-                hit.instance_id = iq.get_committed_instance_id();
-                hit.primitive_id = iq.get_committed_primitive_id();
-                hit.distance = iq.get_committed_distance();
-                hit.triangle_barycentric_coord = iq.get_committed_triangle_barycentric_coord();
-            }
-            break;
+                // A rejected shell may share a plane with a visible triangle.
+                intersection_params params;
+                params.assume_geometry_type(geometry_type::triangle);
+                params.force_opacity(forced_opacity::non_opaque);
+                intersection_query<triangle_data,instancing> iq(r,tree,1u,params);
+                while (iq.next()) {
+                    device const Object &o = objects[iq.get_candidate_instance_id()];
+                    if (!culls_backfaces(o) || front_face(vertices, indices, o,
+                        iq.get_candidate_primitive_id(), iq.get_candidate_ray_direction(), .5f))
+                        iq.commit_triangle_intersection();
+                }
+                hit.type = iq.get_committed_intersection_type();
+                if (hit.type == intersection_type::triangle) {
+                    hit.instance_id = iq.get_committed_instance_id();
+                    hit.primitive_id = iq.get_committed_primitive_id();
+                    hit.distance = iq.get_committed_distance();
+                    hit.triangle_barycentric_coord = iq.get_committed_triangle_barycentric_coord();
+                }
 #endif
+            }
         }
         if (hit.type == intersection_type::none) continue;
 

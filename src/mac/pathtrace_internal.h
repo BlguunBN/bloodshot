@@ -150,6 +150,7 @@ typedef struct {
     BsAetherUni aether;
     uint32_t plumeCount;
     BsAccel plumeWalls;
+    id<MTLBuffer> plumeWallFaces;
     BsAccel staticTree, movingTree; // transient split TLAS for rigid-motion surface trace_paths
     BsCryoSet cryo;
     id<MTLBuffer> embers, burnVertices, groomIndices;
@@ -635,6 +636,11 @@ __attribute__((visibility("hidden")))
 @end
 bool bs_trace_wants_split_tlas(const BsTrace *frame);
 BsTraceProgram *bs_trace_pipeline(const BsTrace *frame, char *err, size_t cap);
+BsTraceProgram *bs_trace_aux_pipeline(NSString *source, NSString *kernel, bool moving, char *err, size_t cap);
+static inline void bs_trace_aux_bind(id<MTLComputeCommandEncoder> ce, BsTraceProgram *program) {
+    [ce setComputePipelineState:program.state];
+    if (program.order) [ce setIntersectionFunctionTable:program.order atBufferIndex:14];
+}
 NSString *bs_trace_spheres_msl(void);
 NSString *bs_trace_spheres_surface_msl(void);
 void bs_trace_spheres_clear(BsTrace *frame);

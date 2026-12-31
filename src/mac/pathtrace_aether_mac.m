@@ -79,6 +79,7 @@ typedef struct {
     size_t l1;
     id<MTLBuffer> b2, b3;
     BsAccel walls;
+    id<MTLBuffer> wallFaces;
     const BsPlumeShadow *shadow;
     id<MTLTexture> __unsafe_unretained const *texs;
     NSUInteger ntex;
@@ -209,6 +210,9 @@ static bool ae_dispatch(id<MTLCommandBuffer> cb, const BsAeDispatchSpec *sp, cha
     } else if (sp->walls) {
         bs_trace_accel_wait(cb, ce);
         [ce setAccelerationStructure:sp->walls atBufferIndex:4];
+        const uint32_t hasFaces=sp->wallFaces!=nil;
+        [ce setBuffer:sp->wallFaces ?: sp->b2 offset:0 atIndex:5];
+        [ce setBytes:&hasFaces length:sizeof(hasFaces) atIndex:6];
         [ce useResource:sp->walls usage:MTLResourceUsageRead];
     }
     BsAeDispatchSpec enc = *sp;

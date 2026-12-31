@@ -273,12 +273,6 @@ bool bs_trace_exposure(BsTrace *frame,const float *p,NSUInteger np,char *err,siz
         }
         uint32_t mesh = (uint32_t)idf;
         memcpy(&o->span, s+mesh*4, sizeof(o->span));
-        // Closed transport needs the far wall. Keep the source packet intact;
-        // only the traversal copy drops the surface cull flag.
-        if (kind==BS_DRAW_INSTANCE && ((o->medium.w>1.f && o->media.w==0.f) ||
-            o->closeZ.w>0.f || simd_reduce_max(o->media.xyz)>0.f || o->cone.w==6.f ||
-            (o->span.y&BsGroom)))
-            o->origin.w=(float)((uint32_t)o->origin.w & ~BS_DRAW_CULL_BACKFACES);
         if (o->finish.w==BS_DRAW_INSTANCE && o->closeX.w==4 && (o->span.y&BsPaint)) {
             bs_maps_discard();
             return error(err,cap,"Scene3D burning foliage requires unpainted blades");

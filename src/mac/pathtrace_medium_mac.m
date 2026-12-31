@@ -128,7 +128,7 @@ bool bs_trace_mediums_index_instances(BsTrace *frame, char *err, size_t cap) {
     const uint32_t extCount = hasExt ? meTbl[1] : 0u;
     const uint32_t *extOfDraw = hasExt ? (meTbl + BS_MAT_EXT_HEADER_WORDS) : NULL;
     const BsMatExt *recs = hasExt ? (const BsMatExt *)(meTbl + meTbl[2]) : NULL;
-    BsObject *objs = hasExt ? (BsObject *)frame->objects.contents : NULL;
+    const BsObject *objs = hasExt ? (const BsObject *)frame->objects.contents : NULL;
     // Even when every Medium3D is optically empty, keep the medium path active if
     // an instance uses dielectric_priority (nested air cavity) or attaches a
     // Medium3D to an ior != 1 shell whose homogeneous tint/interior it overrides.
@@ -183,11 +183,8 @@ bool bs_trace_mediums_index_instances(BsTrace *frame, char *err, size_t cap) {
             if (d >= drawCount) continue;
             const uint32_t extId = extOfDraw[d];
             if (extId && extId <= extCount && recs[extId - 1u].medium_id > 0u &&
-                recs[extId - 1u].medium_id <= mcount) {
-                // Index-matched volume boundaries must also report exits.
-                objs[i].origin.w = (float)((uint32_t)o->origin.w & ~BS_DRAW_CULL_BACKFACES);
+                recs[extId - 1u].medium_id <= mcount)
                 ++nVol;
-            }
         }
     }
     if (nVol == 0u && medSrc[1] == 0u) return true;

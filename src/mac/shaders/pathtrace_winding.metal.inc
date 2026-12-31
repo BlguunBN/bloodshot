@@ -72,6 +72,15 @@ float3x3 object_basis(device const Object &o,float time) {
 inline bool culls_backfaces(device const Object &o) {
     return o.finish.w==0.f && (uint(o.origin.w)&cull_backfaces_bit)!=0u;
 }
+// Form both short edges directly. Subtracting two nearly equal long
+// edges can round the width of a thin triangle down to zero.
+inline float3 winding_normal(float3 a,float3 b,float3 c) {
+    float3 e0=b-a, e1=c-b, e2=a-c;
+    float l0=dot(e0,e0), l1=dot(e1,e1), l2=dot(e2,e2);
+    if (l0>=l1 && l0>=l2) return cross(e1,e2);
+    if (l1>=l2) return cross(e2,e0);
+    return cross(e0,e1);
+}
 inline bool front_face(device const Vertex *vertices, device const uint *indices,
                        device const Object &o, uint primitive, float3 localDir, float time) {
     device const uint *tri=indices+o.span.z+3u*primitive;
@@ -85,7 +94,7 @@ inline bool front_face(device const Vertex *vertices, device const uint *indices
         c=mix(c,float3(end[tri[2]].p),time);
     }
 #endif
-    return dot(cross(b-a,c-a),localDir)<0.f;
+    return dot(winding_normal(a,b,c),localDir)<0.f;
 }
 
 // Motion intersectors return a world ray. Apply the inverse basis up to

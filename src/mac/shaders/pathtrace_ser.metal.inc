@@ -22,6 +22,7 @@ struct Coverage {
     uint within; // 1 + the volume these rays start inside, or 0 in open air
     float behindBound; // 0 = always verify; > 0 skips tri_hit_behind past this distance
 };
+using TieTable=intersection_function_table<triangle_data,WORLD_TAGS>;
 template <typename T> struct RayScene {
     T tree;
     device const Object *objects;
@@ -31,6 +32,9 @@ template <typename T> struct RayScene {
 #endif
 #if SPECIALIZE && MOVING && !DEFORMING && defined(BS_SURFACE_ONLY) && BS_SURFACE_ONLY
     instance_acceleration_structure staticTree;
+#endif
+#if MOVING
+    TieTable order;
 #endif
 };
 using World=RayScene<Tree>;
@@ -143,9 +147,10 @@ inline auto visible_hit(intersector<triangle_data,instancing> q,ray r,
 }
 
 #if MOVING
-// Metal's intersection_query does not accept motion tags; advance by the
-// smallest representable distance so a rejected mask costs no pane or bounce
-// budget and cannot hide another layer immediately behind it.
+// Metal's intersection_query does not accept motion tags. Keep the opaque
+// fast path, but retry a rejected hit with the original interval: advancing
+// even one ULP would discard a coplanar front face or covered alpha card.
+inline Query::result_type filtered_hit(Query q,ray r,World s,uint mask,float time,Coverage cov);
 inline auto visible_hit(Query q,ray r,RayScene<Tree> s,uint mask,float time,bool any_hit=false) {
 #if SPECIALIZE && !DEFORMING && defined(BS_SURFACE_ONLY) && BS_SURFACE_ONLY
     if (has_split_tlas) {
@@ -178,16 +183,12 @@ inline auto visible_hit(Query q,ray r,RayScene<Tree> s,uint mask,float time,bool
 #endif
     (void)any_hit;
     auto hit=intersect_ray(q,r,s.tree,mask,time);
-    if (has_alpha) {
+    if (has_alpha && hit.type==intersection_type::triangle) {
         Coverage cov=ray_coverage(s.coverage,r);
-        while (hit.type==intersection_type::triangle) {
-            device const Object &o=s.objects[hit.instance_id];
-            if (covered(cov,o,hit.primitive_id,hit.triangle_barycentric_coord,
-                        local_direction(o,r.direction,time),time)) break;
-            r.min_distance=as_type<float>(as_type<uint>(abs(hit.distance))+1u);
-            if (r.min_distance>r.max_distance) { hit.type=intersection_type::none; break; }
-            hit=intersect_ray(q,r,s.tree,mask,time);
-        }
+        device const Object &o=s.objects[hit.instance_id];
+        if (!covered(cov,o,hit.primitive_id,hit.triangle_barycentric_coord,
+                     local_direction(o,r.direction,time),time))
+            return filtered_hit(q,r,s,mask,time,cov);
     }
     return hit;
 }
@@ -199,7 +200,6 @@ struct PathHit {
     float distance;
     float2 triangle_barycentric_coord;
 };
-using TieTable=intersection_function_table<triangle_data,WORLD_TAGS>;
 struct HitOrder {
     device const Object *objects;
     PathHit nearest;
@@ -207,7 +207,20 @@ struct HitOrder {
 #if MOVING && defined(BS_SURFACE_ONLY) && !BS_SURFACE_ONLY
     device const MapBank *nullBank;
 #endif
+#if MOVING
+    bool filterOnly;
+#endif
 };
+#if MOVING
+inline Query::result_type filtered_hit(Query q,ray r,World s,uint mask,float time,Coverage cov) {
+    HitOrder filter={};
+    filter.objects=s.objects;
+    filter.coverage=cov;
+    filter.filterOnly=true;
+    q.force_opacity(forced_opacity::non_opaque);
+    return q.intersect(r,s.tree,mask,time,s.order,filter);
+}
+#endif
 #if MOVING && defined(BS_SURFACE_ONLY) && !BS_SURFACE_ONLY
 // Function-constant-free check for first_face(), which is fetched unspecialized.
 inline bool is_null_medium_raw(device const MapBank *bank, device const Object &o) {
@@ -235,6 +248,10 @@ bool first_face(uint i [[instance_id]], uint p [[primitive_id]], float t [[dista
 #endif
 #if MOVING && defined(BS_SURFACE_ONLY) && !BS_SURFACE_ONLY
     if (best.nullBank && is_null_medium_raw(best.nullBank, best.objects[i])) return false;
+#endif
+#if MOVING
+    if (best.filterOnly)
+        return !best.coverage.bank || covered(best.coverage,best.objects[i],p,uv,localDir,time);
 #endif
     uint id=best.nearest.instance_id;
     if (id!=~0u) {
@@ -352,32 +369,19 @@ inline bool null_medium_solid_hit(World world, device const Object *objects,
     if (found) { out = best; front = bestFront; }
     return found;
 #else
-    // Metal's intersection_query does not accept motion tags; shadow rays
-    // without a TieTable probe both winding sides (catching an oppositely-wound
-    // coplanar floor at the exact same t) and step past null-medium hits by 1 ULP.
+    // Reject null boundaries in traversal so both winding sides at the
+    // exact same t remain eligible, even with overlapping alpha masks.
     Query q;
     q.assume_geometry_type(geometry_type::triangle);
-    for (uint k = 0u; k < 8u; ++k) {
-        q.set_triangle_cull_mode(triangle_cull_mode::none);
-        auto h = visible_hit(q, slab, world, mask, time);
-        if (h.type != intersection_type::triangle) return false;
-        if (!is_null_medium(bank, objects[h.instance_id])) {
-            out = PathHit{h.instance_id, h.primitive_id, h.distance, h.triangle_barycentric_coord};
-            front = h.triangle_front_facing;
-            return true;
-        }
-        q.set_triangle_cull_mode(h.triangle_front_facing ? triangle_cull_mode::front : triangle_cull_mode::back);
-        auto opp = visible_hit(q, ray(origin, dir, slab.min_distance, h.distance), world, mask, time);
-        if (opp.type == intersection_type::triangle && !is_null_medium(bank, objects[opp.instance_id])) {
-            out = PathHit{opp.instance_id, opp.primitive_id, opp.distance, opp.triangle_barycentric_coord};
-            front = opp.triangle_front_facing;
-            return true;
-        }
-        float next = as_type<float>(as_type<uint>(abs(h.distance)) + 1u);
-        if (next > slab.max_distance) return false;
-        slab.min_distance = next;
-    }
-    return false;
+    q.force_opacity(forced_opacity::non_opaque);
+    HitOrder filter={objects,{},world.coverage,&bank,true};
+    if (has_alpha) filter.coverage=ray_coverage(world.coverage,slab);
+    else filter.coverage.bank=nullptr;
+    auto h=q.intersect(slab,world.tree,mask,time,world.order,filter);
+    if (h.type!=intersection_type::triangle) return false;
+    out=PathHit{h.instance_id,h.primitive_id,h.distance,h.triangle_barycentric_coord};
+    front=h.triangle_front_facing;
+    return true;
 #endif
 }
 

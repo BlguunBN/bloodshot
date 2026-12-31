@@ -130,8 +130,8 @@ static id<MTLComputeCommandEncoder> open_trace_encoder(
     id<MTLComputeCommandEncoder> ce = bs_metal_compute(cb, what, err, cap);
     if (!ce) return nil;
     [ce setComputePipelineState:pipeline];
+    if (program.order) [ce setIntersectionFunctionTable:program.order atBufferIndex:14];
     if (!volume) {
-        if (program.order) [ce setIntersectionFunctionTable:program.order atBufferIndex:14];
         if (frame->spheres.totalCount > 0u) bs_trace_spheres_bind(ce, frame, program);
     }
     const bool split = !volume && program.splitTlas;
@@ -207,8 +207,8 @@ static id<MTLCommandBuffer> trace_strips_at(id<MTLCommandBuffer> cb, Accel tree,
                                            char *err, size_t cap) {
     const float *c = frame->camera;
     unsigned moving = bs_traversal(frame);
-    BsTraceProgram *program=volume ? nil : bs_trace_pipeline(frame,err,cap);
-    id<MTLComputePipelineState> pipeline=volume ? march[moving] : program.state;
+    BsTraceProgram *program=volume ? march[moving] : bs_trace_pipeline(frame,err,cap);
+    id<MTLComputePipelineState> pipeline=program.state;
     if (!pipeline) return nil;
     unsigned lanes=volume ? 1 : bs_trace_lanes(frame);
     const char *what = volume ? "Scene3D single scatter" : "Scene3D paths";
