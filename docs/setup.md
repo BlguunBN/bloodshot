@@ -32,14 +32,14 @@ and caches them under `.toolchain/blood-0.0.28-<sha9>/`, where `<sha9>` is `$(cu
 The installer uses `curl` over HTTPS and falls back to `gh` if needed. Private mirrors
 can set `BLOODSHOT_TOOLCHAIN_REPO=owner/repo` and authenticate with `gh auth login` or `GH_TOKEN`.
 
-- **Packages.** If `pkg/` is absent, setup copies the 16 workspace packages
+- **Packages.** If `pkg/` is absent, setup copies the 19 workspace packages
   from the bundle. Native sources also include
   headers from `pkg/ui/`. Treat the copy as read-only. Setup checks existing packages
   for manifests and native headers, leaves them in place and rejects symlinks to package
   directories. If your copy is incomplete or from a different revision, move it aside
   and rerun setup. `setup --no-pkg` installs only the toolchain.
 - **Open Image Denoise (macOS arm64).** After installing the toolchain, `setup` runs
-  [install-oidn.sh](../scripts/install-oidn.sh) to download and SHA-256-verify the official
+  [install_oidn.blood](../tools/install_oidn.blood) to download and SHA-256-verify the official
   Metal-enabled [OIDN 2.5.1 release](https://github.com/RenderKit/oidn/releases/tag/v2.5.1)
   into `~/.local/opt/oidn-2.5.1` (symlinked at `~/.local/opt/oidn`), because Homebrew's
   `open-image-denoise` formula omits `libOpenImageDenoise_device_metal`. Skip it with
@@ -196,8 +196,8 @@ Bash), which installs `.toolchain/` via `install-toolchain.sh` and then chains
 
 - Official `blood-0.0.28-windows-x86_64.zip` (`bin\blood.exe` and
   `share\blood\std-store`),
-- The pinned `pkg/` snapshot at [scripts/BLOOD_SHA](../scripts/BLOOD_SHA) (all 10
-  top-level directories and 16 `package.blood` members, copied as real files
+- The pinned `pkg/` snapshot at [scripts/BLOOD_SHA](../scripts/BLOOD_SHA) (all 13
+  top-level directories and 19 `package.blood` members, copied as real files
   with no junctions or symlinks),
 - `wgpu-native` `v29.0.1.1` (MSVC x64 release),
 - `FFmpeg-Builds` `8.1.3` shared development build, regenerating short-format
