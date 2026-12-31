@@ -103,6 +103,7 @@ test "bloodshot.gpu: finite sun and spot survive the transparent shadow crossing
     }
 }
 
+@derive(Copy)
 priv struct ScatterCover {
     slabs: u64
     nested: bool = true
