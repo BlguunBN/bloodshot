@@ -579,6 +579,37 @@ test "bloodshot.hardsurface: tiny octagon keeps both beveled caps closed" {
     }
 }
 
+test "bloodshot.hardsurface: tiny octagon retains all ears at zero bevel and after fallback" {
+    let octagon = rounded_rect_pts(3.0e-6, 3.0e-6, 1.5e-6, 2)
+    assert octagon.len() == 8
+    let holes: Vec<Vec<Point2>> = []
+    // Even at full radius the initial ear cross products are only 9.32e-13.
+    for width in [1.0e-5f32, 0.0] {
+        let m = Mesh3D.extrude_polygon(octagon, holes, ExtrudeOptions { depth: 1.0, bevel: width })
+        let audit = audit_print_mesh(m, PrintExportOptions { scale: .Some(1.0), seat_on_bed: false })?
+        assert audit.boundary_edges == 0 && audit.is_watertight
+        assert ext_bev_has_no_degenerate_f32_tris(m)
+        assert m.indices.len() == 3 * (2 * 6 + 8 * 2)
+    }
+}
+
+test "bloodshot.hardsurface: sharp caps keep collinear wall vertices and reject incomplete meshes" {
+    let outer = [pt2(-2.0, -2.0), pt2(0.0, -2.0), pt2(2.0, -2.0), pt2(2.0, 2.0), pt2(-2.0, 2.0)]
+    let hole = rounded_rect_pts(2.0, 2.0, 0.0, 0)
+    let m = Mesh3D.extrude_polygon(outer, [hole], ExtrudeOptions {})
+    let audit = audit_print_mesh(m, PrintExportOptions { scale: .Some(1.0), seat_on_bed: false })?
+    assert audit.boundary_edges == 0 && audit.is_watertight
+    assert m.indices.len() == 3 * (2 * 9 + 9 * 2)
+
+    let holes: Vec<Vec<Point2>> = []
+    // Retracing part of the bottom edge leaves no complete triangulation.
+    let folded = [pt2(0.0, 0.0), pt2(2.0, 0.0), pt2(1.0, 0.0), pt2(1.0, 1.0), pt2(0.0, 1.0)]
+    let invalid = Mesh3D.extrude_polygon(folded, holes, ExtrudeOptions {})
+    assert invalid.indices.is_empty() && invalid.positions.is_empty()
+    let thin = Mesh3D.extrude_polygon(outer, holes, ExtrudeOptions { depth: 1.0e-14 })
+    assert thin.indices.is_empty() && thin.positions.is_empty()
+}
+
 test "bloodshot.hardsurface: collapsed f32 Z steps preserve the other independent bevel" {
     let outer = rounded_rect_pts(20.0, 20.0, 0.0, 0)
     for outer_valid in [true, false] {

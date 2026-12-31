@@ -424,21 +424,29 @@ priv fn bridge_holes(outer: [PolyPt], holes: [Vec<PolyPt>]) -> Vec<PolyPt> {
     merged
 }
 
-priv fn is_ear(poly: [PolyPt], active: [u64], pos: u64, eps: f64) -> bool {
+/// Scale the ear tolerance with the determinant terms, retaining the original
+/// upper bound for large coordinates. Use the same turn test for containment.
+priv fn PolyPt.left_turn(a: PolyPt, b: PolyPt, c: PolyPt) -> bool {
+    let x = (b.x - a.x) * (c.y - a.y)
+    let y = (b.y - a.y) * (c.x - a.x)
+    x - y > 1.0e-12 * std.f64.min(1.0, std.f64.abs(x) + std.f64.abs(y))
+}
+
+priv fn is_ear(poly: [PolyPt], active: [u64], pos: u64) -> bool {
     let m = active.len
     let ia = active[(pos + m - 1) % m]
     let ib = active[pos]
     let ic = active[(pos + 1) % m]
     let a = poly[ia]; let b = poly[ib]; let c = poly[ic]
-    if PolyPt.cross(a, b, c) <= eps { return false }
+    if !PolyPt.left_turn(a, b, c) { return false }
     for k in 0..m {
         let ip = active[k]
         let p = poly[ip]
         if p.same(a) || p.same(b) || p.same(c) { continue }
         let prev = poly[active[(k + m - 1) % m]]
         let next = poly[active[(k + 1) % m]]
-        if PolyPt.cross(prev, p, next) > 1.0e-12 { continue }
-        if PolyPt.in_tri_ccw(p, a, b, c) { return false }
+        if PolyPt.left_turn(prev, p, next) { continue }
+        if !PolyPt.left_turn(a, p, b) && !PolyPt.left_turn(b, p, c) && !PolyPt.left_turn(c, p, a) { return false }
     }
     true
 }
@@ -453,52 +461,21 @@ priv fn triangulate_ear_clip(poly: [PolyPt]) -> Vec<(u64, u64, u64)> {
         let m = active.len()
         let picked: Option<u64> = .None
         for i in 0..m {
-            if is_ear(poly, active, i, 1.0e-12) { picked = .Some(i); break }
+            if is_ear(poly, active, i) { picked = .Some(i); break }
         }
-        // Fallback 1: remove degenerate/collinear bridge spike (zero-area ear).
-        if picked is .None {
-            for i in 0..m {
-                let a = poly[active[(i + m - 1) % m]]
-                let b = poly[active[i]]
-                let c = poly[active[(i + 1) % m]]
-                if std.f64.abs(PolyPt.cross(a, b, c)) <= 1.0e-12 {
-                    let dot = (a.x - b.x) * (c.x - b.x) + (a.y - b.y) * (c.y - b.y)
-                    if dot <= 0.0 || a.same(b) || b.same(c) || a.same(c) {
-                        picked = .Some(i)
-                        break
-                    }
-                }
-            }
-        }
-        // Fallback 2: pick the most convex remaining corner so we always terminate.
-        if picked is .None {
-            let best_i = 0u64
-            let best_c = -std.f64.INFINITY
-            for i in 0..m {
-                let a = poly[active[(i + m - 1) % m]]
-                let b = poly[active[i]]
-                let c = poly[active[(i + 1) % m]]
-                let cr = PolyPt.cross(a, b, c)
-                if cr > best_c { best_c = cr; best_i = i }
-            }
-            picked = .Some(best_i)
-        }
+        // Dropping a vertex without its triangle disconnects the cap from the wall.
+        if picked is .None { return [] }
         let idx = picked ?? 0u64
         let ia = active[(idx + m - 1) % m]
         let ib = active[idx]
         let ic = active[(idx + 1) % m]
-        if PolyPt.cross(poly[ia], poly[ib], poly[ic]) > 1.0e-12 {
-            tris.push((ia, ib, ic))
-        }
+        tris.push((ia, ib, ic))
         for k in idx..(m - 1) { active[k] = active[k + 1] }
         let _ = active.pop() ?? 0u64
     }
-    if active.len() == 3 {
-        let ia = active[0]; let ib = active[1]; let ic = active[2]
-        if PolyPt.cross(poly[ia], poly[ib], poly[ic]) > 1.0e-12 {
-            tris.push((ia, ib, ic))
-        }
-    }
+    let ia = active[0]; let ib = active[1]; let ic = active[2]
+    if !PolyPt.left_turn(poly[ia], poly[ib], poly[ic]) { return [] }
+    tris.push((ia, ib, ic))
     tris
 }
 
@@ -623,7 +600,8 @@ priv fn Mesh3D.push_beveled_ring(
 
 /// Extrude a 2D `outer` polygon (with zero or more disjoint `holes`) along Z.
 /// Input winding is normalized automatically (outer CCW, holes CW). Returns an
-/// empty `Mesh3D` on degenerate or non-finite input.
+/// empty `Mesh3D` on degenerate or non-finite input or if a complete cap
+/// and wall mesh cannot be emitted even with sharp edges.
 pub fn Mesh3D.extrude_polygon(outer: [Point2], holes: [Vec<Point2>], options: ExtrudeOptions) -> Mesh3D {
     let m = Mesh3D {}
     if !(options.depth > 0.0) || !std.f32.is_finite(options.depth) { return m }
@@ -695,7 +673,8 @@ pub fn Mesh3D.extrude_polygon(outer: [Point2], holes: [Vec<Point2>], options: Ex
         if outer_ok && holes_ok {
             merged = bridge_holes(cap_outer, cap_holes)
             cap_tris = triangulate_ear_clip(merged)
-            if (!has_o && !has_h) || PolyPt.f32_tris_ok(merged, cap_tris) { break }
+            if PolyPt.f32_tris_ok(merged, cap_tris) { break }
+            if !has_o && !has_h { return m }
         }
         // Shared widths and failures in the merged cap still retry together.
         let both = options.hole_bevel is .None || (outer_ok && holes_ok)
@@ -708,7 +687,6 @@ pub fn Mesh3D.extrude_polygon(outer: [Point2], holes: [Vec<Point2>], options: Ex
             hole_bev = if hole_steps >= 16 { 0.0 } else { hole_bev * 0.5 }
         }
     }
-    if cap_tris.is_empty() { return m }
 
     // Front (+Z) and back (-Z) caps.
     let f_base = m.positions.len()
@@ -732,10 +710,13 @@ pub fn Mesh3D.extrude_polygon(outer: [Point2], holes: [Vec<Point2>], options: Ex
         m.triangle(b_base + a, b_base + c, b_base + b)
     }
 
-    // Side walls and optional front/back chamfer or rounded fillet strips.
+    // push_quad can discard a strip face below its area threshold. Never
+    // return the caps with a missing wall, even on a sharp extrusion.
+    let expected = m.indices.len() + 6 * outer_ring.len() * (if outer_bev > 0.0 { 2 * segs + 1 } else { 1 })
     m.push_beveled_ring(outer_ring, cap_outer, z_back, z_front, outer_bev, segs, uv_s)
     for h in 0..hole_rings.len() {
+        expected += 6 * hole_rings[h].len() * (if hole_bev > 0.0 { 2 * segs + 1 } else { 1 })
         m.push_beveled_ring(hole_rings[h], cap_holes[h], z_back, z_front, hole_bev, segs, uv_s)
     }
-    m
+    if m.indices.len() == expected { m } else { Mesh3D {} }
 }
