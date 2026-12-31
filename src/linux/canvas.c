@@ -70,6 +70,7 @@ typedef struct {
   bool armed, aborted;
   uint8_t links[UI_MAX_EXTERNAL], *snapshot;
   BsSequenceLayer sequences[UI_MAX_EXTERNAL];
+  uint32_t sequence_w, sequence_h;
   uint64_t version;
 } Frame;
 static _Thread_local Frame stages[ChildMax+1];
@@ -299,7 +300,7 @@ uint64_t bloodshot_canvas_begin(uint64_t av, uint32_t blur, float weight,
   clear_group();
   frame.armed = frame.aborted = false;
   memset(frame.links, 0, sizeof frame.links);
-  memset(frame.sequences, 0, sizeof frame.sequences);
+  bloodshot_canvas_release_sequences();
   gpu.routes.count = 0;
   if (av)
     return fail("use ffmpeg for Linux export");
@@ -315,9 +316,21 @@ uint64_t bloodshot_canvas_begin(uint64_t av, uint32_t blur, float weight,
   frame.params.weight = blur ? weight : 1;
   return 1;
 }
-void bs_sequence_bind(uint32_t slot, BsSequenceLayer layer) {
-  if (frame.deep && slot && slot <= UI_MAX_EXTERNAL)
-    frame.sequences[slot - 1] = layer;
+void bloodshot_canvas_sequence_size(uint32_t w, uint32_t h) {
+  frame.sequence_w = w;
+  frame.sequence_h = h;
+}
+void bloodshot_canvas_release_sequences(void) {
+  if (!frame.sequence_w) return;
+  for (unsigned i = 0; i < UI_MAX_EXTERNAL; ++i)
+    bs_sequence_release(&frame.sequences[i]);
+  frame.sequence_w = frame.sequence_h = 0;
+}
+BsSequenceLayer *bs_sequence_slot(uint32_t slot) {
+  return frame.deep && slot && slot <= UI_MAX_EXTERNAL ? &frame.sequences[slot - 1] : NULL;
+}
+bool bs_sequence_size(uint32_t w, uint32_t h) {
+  return w == frame.sequence_w && h == frame.sequence_h;
 }
 
 // Only replace the source of a lone full-frame image. The UI still supplies
@@ -330,7 +343,7 @@ static bool sequence_layer(const ImageInst *image, const QuadInst *quads, uint64
   uint32_t slot = image->image ^ UI_IMAGE_EXTERNAL;
   if (!slot || slot > UI_MAX_EXTERNAL || marker != ((1ull << 32) | slot)) return true;
   BsSequenceLayer layer = frame.sequences[slot - 1];
-  if (!layer.handle || layer.host != frame.host || layer.w != frame.w || layer.h != frame.h)
+  if (!layer.decode || layer.host != frame.host || layer.w != frame.w || layer.h != frame.h)
     return true;
   const float full[4] = {0, 0, frame.w, frame.h}, uv[4] = {0, 0, 1, 1}, none[4] = {0};
   if (memcmp(&image->rect, full, sizeof full) || memcmp(&image->uv, uv, sizeof uv) ||
@@ -349,7 +362,8 @@ static bool sequence_layer(const ImageInst *image, const QuadInst *quads, uint64
   float *linear = prefilter_buf(&prefilter_scratch.linear, &prefilter_scratch.linear_cap,
                                 16ull * frame.w * frame.h);
   if (!linear) return fail("cannot allocate linear image sequence layer");
-  if (!bs_sequence_linear(layer, linear)) return true;
+  if (!bs_sequence_linear(layer, linear))
+    return fail("overlapping image sequences exceed the 128 MiB displaced decode limit");
   WGPUQueue queue = wgpuDeviceGetQueue(gpu.device);
   if (!queue) return fail("cannot acquire image sequence queue");
   bool ok = upload_filtered(queue, linear, NULL, 0, &frame.inputs);

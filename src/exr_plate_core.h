@@ -94,6 +94,9 @@ typedef struct {
     BsEpStat dec_stat;
     uint32_t dec_w, dec_h;
     BsHalf *dec_px;
+#if defined(__linux__)
+    struct BsSequenceDecode *sequence;
+#endif
     uint64_t version; // bumped whenever STREAM_DIRECT / STREAM_FD content changes
 } BsEpSlot;
 
@@ -194,6 +197,21 @@ static inline void bs_ep_clear_stream_paths(BsEpSlot *s) {
     }
 }
 
+#if defined(__linux__)
+static void bs_sequence_displace(struct BsSequenceDecode *decode);
+#endif
+
+static inline void bs_ep_drop_decode(BsEpSlot *s) {
+#if defined(__linux__)
+    if (s->sequence) {
+        bs_sequence_displace(s->sequence);
+        s->sequence = NULL;
+        return;
+    }
+#endif
+    free(s->dec_px);
+}
+
 static inline void bs_ep_free_slot(BsEpSlot *s) {
     free(s->head);
     free(s->tail);
@@ -210,7 +228,7 @@ static inline void bs_ep_free_slot(BsEpSlot *s) {
     free(s->cam_digest);
     bs_ep_clear_stream_paths(s);
     free(s->stream_paths);
-    free(s->dec_px);
+    bs_ep_drop_decode(s);
     *s = (BsEpSlot){0};
 }
 
@@ -607,7 +625,7 @@ static inline const BsHalf *bs_ep_fetch_locked(uint64_t handle, uint64_t picture
         dec_w = info.width;
         dec_h = info.height;
     }
-    free(s->dec_px);
+    bs_ep_drop_decode(s);
     s->dec_px = px;
     s->dec_w = dec_w;
     s->dec_h = dec_h;

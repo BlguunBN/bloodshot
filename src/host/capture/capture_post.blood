@@ -431,6 +431,14 @@ priv fn capture_scene_gpu_canvas<Rig: Painter>(
     let scale = spec.scale.factor().to_f32()
     let lens_on = stage.lens.is_active()
     check_puppets(stage.puppets)?
+    // Binding precedes the base pass, so its canvas size is not yet installed.
+    // Keep pins scoped to one tap, including early returns from failed binds.
+    if std.os.target() is .Linux {
+        if spec.deep && scale == 1.0 { Host.canvas_sequence_size(w, h) }
+    }
+    defer {
+        if std.os.target() is .Linux { Host.canvas_release_sequences() }
+    }
     bind_video_samples(mut sh.window, sh.target_4x, stage.videos.view_of())?
 
     let n_layers = stage.layers.len()
