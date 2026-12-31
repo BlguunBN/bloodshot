@@ -85,7 +85,7 @@ priv fn shadow_receiver(panel: MeshId, moving: bool) -> Scene3D {
     }
     if moving { s.begin_shutter(camera, camera, trace) } else { s.begin(camera, trace) }
     s.instance(panel, Transform3D {}, Material3D { albedo: v3(0.8, 0.8, 0.8), roughness: 1.0, base_ior: 1.0 })
-    s.point_light(panel, PointLight3D { position: v3(2.0, 0.0, 2.0), intensity: v3(40.0, 0.0, 0.0) })
+    s.point_light(panel, PointLight3D { position: v3(2.0, 0.0, 2.0), intensity: v3(40.0, 0.0, 0.0), softening2: 0.01 })
     s
 }
 
