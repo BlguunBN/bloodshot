@@ -313,14 +313,19 @@ bs_launcher_stale() {
 # Nested tool workspaces (workdir != ROOT) unset BLOOD_DB; root-workspace builds
 # forward BLOOD_DB via --db. Pass a non-empty rebuild_cmd for Linux UI binaries
 # to hold the compiler lock and reject the headerless pkg/ui/linux stub.
+# Remaining arguments are the same inputs passed to bs_launcher_stale.
 bs_build_launcher() (
-  local tag="$1" name="$2" workdir="$3" entry="$4" rebuild_cmd="${5:-}"
+  local tag="$1" name="$2" workdir="$3" entry="$4" rebuild_cmd="$5"
+  shift 5
+  [[ $# -gt 0 ]] || { echo "bloodshot: missing launcher inputs for $name" >&2; return 1; }
   local bin="$ROOT/target/${name}${BIN_SUFFIX:-}"
   local -a db_args=()
   reject_dir_bin "$bin" || return 1
   mkdir -p "$ROOT/target"
   stage="$(bs_build_stage ".${tag}-build.XXXXXX")" || return 1
   trap 'rm -rf "$stage"' EXIT
+  : > "$stage/started" || return 1
+  built="$stage/${name}${BIN_SUFFIX:-}"
   if [[ "$workdir" == "$ROOT" && -n "${BLOOD_DB:-}" ]]; then
     db_args=(--db "$BLOOD_DB")
   fi
@@ -331,15 +336,13 @@ bs_build_launcher() (
     elif [[ -n "$rebuild_cmd" && "${OSTYPE:-}" == linux* ]]; then
       lock_compiler || exit 1
     fi
-    "$BLOOD" ${db_args[@]+"${db_args[@]}"} build "$entry" -o "$stage/$name" >&2
+    "$BLOOD" ${db_args[@]+"${db_args[@]}"} build "$entry" -o "$built" >&2
   ) || return 1
-  built="$stage/$name"
-  [[ -f "$built" ]] || built="$stage/${name}${BIN_SUFFIX:-}"
   if [[ -n "$rebuild_cmd" && "${OSTYPE:-}" == linux* ]]; then
     reject_linux_ui_stub_bin "$built" "$name" "$rebuild_cmd" || return 1
   fi
   reject_dir_bin "$bin" || return 1
-  bs_publish_binary "$built" "$bin"
+  bs_publish_binary "$built" "$bin" "$stage/started" "$@"
 )
 
 # The project audio worker is a standalone C filter, not a Blood entry point.

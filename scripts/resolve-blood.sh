@@ -90,7 +90,13 @@ bs_publish_windows() (
   reject_dir_bin "$2.cpu" || return 1
   printf '%s\n' "${BLOOD_CPU:-x86-64-v3}" > "$1.cpu" || return 1
   publish_lock="$2.publish.lock"
-  mkdir "$publish_lock" || return 1
+  if ! mkdir "$publish_lock"; then
+    if [[ -d "$publish_lock" ]]; then
+      echo "bloodshot: publication locked; wait for other builds to finish and retry." >&2
+      printf 'Only after confirming no build is active, remove the empty lock in Git Bash: rmdir %q\n' "$publish_lock" >&2
+    fi
+    return 1
+  fi
   trap 'rmdir "$publish_lock"' EXIT
   reject_dir_bin "$2" || return 1
   rm -f "$2.cpu" || return 1
