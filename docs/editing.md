@@ -536,9 +536,25 @@ trimming. To keep only the pictures the linear renderer selects for source `a`:
 ./scripts/bloodshot project freeze edit.json -o review --used-only --media a
 ```
 
-`--used-only` skips unused top-level live sources, combines repeated pictures,
-and requests the sorted frames once per source with the usual producer cache
-and session checks. The limit is 100,000 distinct pictures per source.
+`--used-only` plans only selected top-level live sources. It applies the
+picture clock, scalar speed or ramp to each clip and skips disabled video
+and zero opacity (including animated `transform.opacity` on the clip's local
+clock). It keeps pictures covered by other layers. It combines repeated
+pictures and skips sources with no pictures left.
+
+Planning allows 100,000 timeline samples across the selection, counting
+repeated clips and ramp durations. A speed-zero hold costs one sample, or
+the number of opacity keys plus two endpoint checks for animated opacity.
+Each source can use up to **950 distinct pictures**. This keeps one sorted,
+cache-enabled `RenderSequence` request, generation check and sequence digest
+per source. The cap budgets 4,096 bytes per path plus record overhead and
+256 KiB for the digest and header within BKU1's 4 MiB reply limit. Larger
+replies still fail protocol validation. Both planning limits are checked
+before contacting any producer and apply only to `--used-only`.
+
+Use a new or empty output directory. Bloodshot stages and validates all
+takes privately before publishing them. A copy or validation failure leaves
+the directory empty for retry.
 
 For example, `frame_origin: 1`, `frames: 12`, `in: 4`, `duration: 3` seals
 `frame_0005.exr` through `frame_0007.exr` with `available: [5,8]`. Import
