@@ -73,7 +73,8 @@ static uint32_t *decode_view(const uint8_t *data,int len,unsigned *w,unsigned *h
   if (is_png && (!png_complete(data,(size_t)len) ||
                  !bs_png_valid(data,(size_t)len,BS_MAP_MAX_DIM,BS_MAP_MAX_TEXELS)))
     return NULL;
-  if (is_jpeg && !bs_jpeg_valid(data,(size_t)len,BS_MAP_MAX_DIM,BS_MAP_MAX_TEXELS))
+  size_t size=(size_t)len;
+  if (is_jpeg && !bs_jpeg_primary(data,&size,BS_MAP_MAX_DIM,BS_MAP_MAX_TEXELS))
     return NULL;
   HRESULT co=CoInitializeEx(NULL,COINIT_MULTITHREADED);
   bool uninit=SUCCEEDED(co);
@@ -89,7 +90,7 @@ static uint32_t *decode_view(const uint8_t *data,int len,unsigned *w,unsigned *h
                               &IID_IWICImagingFactory,(void **)&factory)) || !factory)
     goto done;
   if (FAILED(factory->lpVtbl->CreateStream(factory,&stream)) || !stream) goto done;
-  if (FAILED(stream->lpVtbl->InitializeFromMemory(stream,(BYTE *)(uintptr_t)data,(DWORD)len)))
+  if (FAILED(stream->lpVtbl->InitializeFromMemory(stream,(BYTE *)(uintptr_t)data,(DWORD)size)))
     goto done;
   if (FAILED(factory->lpVtbl->CreateDecoder(factory,fmt,NULL,&decoder)) || !decoder) goto done;
   if (FAILED(decoder->lpVtbl->Initialize(decoder,(IStream *)stream,WICDecodeMetadataCacheOnDemand)))
