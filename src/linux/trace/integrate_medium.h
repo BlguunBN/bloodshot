@@ -76,6 +76,90 @@ typedef struct {
   bool active;
 } PtGlassSplit;
 
+// Only a surface proposal followed exclusively by shadow-passable transmission
+// can duplicate a lamp sample. Thin sheets keep their own straight-ray MIS.
+typedef enum { NoLampProposal, SurfaceProposal, CoveredLamp } LampPath;
+
+static inline bool explicit_filter(const Material *m) {
+  return m->finish.w==BS_DRAW_INSTANCE && ((uint32_t)m->origin.w&BS_DRAW_TRANSPARENT_SHADOWS_BIT) && m->lamp.w>0;
+}
+
+static inline bool lamp_filter(const World *w,const Material *m) {
+  return m->finish.w==BS_DRAW_OPTICAL_SHELL || explicit_filter(m) ||
+      (pt_clear_shadow(w) && m->medium.w>1 && m->optic.z==0);
+}
+
+// The continuation may hit a different lamp from the sampled one. Keep one
+// decision per group-sensitive crossing, bounded by visibility's 32 steps.
+typedef struct { uint8_t group,outer; bool normal,ignored,blocks; } ShadowCrossing;
+typedef struct {
+  unsigned steps, n;
+  uint32_t phase_box; // One-based, like visibility's within argument.
+  ShadowCrossing crossings[32];
+} ShadowHits;
+
+static inline void shadow_reset(ShadowHits *hits,uint32_t phase_box) {
+  hits->steps=hits->n=0;
+  hits->phase_box=phase_box;
+}
+
+static inline unsigned shadow_group(const Material *m) {
+  return ((unsigned)m->origin.w>>1)&255u;
+}
+
+static inline void shadow_group_hit(ShadowHits *hits,const Material *m,bool blocks) {
+  unsigned group=shadow_group(m);
+  if (group && hits->n<32) hits->crossings[hits->n++]=(ShadowCrossing){.group=group,.blocks=blocks};
+}
+
+static inline bool shadow_overflow(const ShadowHits *hits,unsigned ignore,LampPath *lamp) {
+  // Visibility needs one final traversal to establish a clear path.
+  if (hits->steps>=32) return true;
+  unsigned count=0;
+  for (unsigned i=0;i<hits->n;i++) {
+    ShadowCrossing c=hits->crossings[i];
+    if (ignore && ignore==c.group) {
+      if (*lamp!=NoLampProposal) *lamp=CoveredLamp;
+      continue;
+    }
+    if (c.blocks) return true;
+    count+=ignore && ignore==c.outer ? c.ignored : c.normal;
+  }
+  return count>8;
+}
+
+static inline bool shadow_interface(const World *w,const PtMediumStack *media,int32_t id,uint8_t prio,
+                                    bool front,unsigned ignore,int32_t *outer) {
+  PtMediumStack st={0};
+  for (int i=0;i<media->n;i++) {
+    int32_t obj=media->id[i];
+    if (ignore && shadow_group(&w->objects[obj].m)==ignore) continue;
+    if (w->objects[obj].null_med || explicit_filter(&w->objects[obj].m))
+      pt_medium_push(&st,obj,media->prio[i]);
+  }
+  *outer=front ? pt_medium_top(&st) : pt_medium_after_remove(&st,id);
+  if (pt_medium_false_boundary(&st,id,prio,front)) return false;
+  float eta=pt_medium_eta(w->objects,&st,id,prio,w->objects[id].m.medium.w,front,0.f);
+  return fabsf(eta-1.f)>=1.e-4f;
+}
+
+static inline void shadow_cross(ShadowHits *hits,const World *w,const PtMediumStack *media,
+                                int32_t id,uint8_t prio,bool front) {
+  if (hits->n>=32) return;
+  const Material *m=&w->objects[id].m;
+  ShadowCrossing c={.group=shadow_group(m),.normal=true};
+  if (m->media.w==0) {
+    // Apart from the hit itself, only removing the top enclosing medium
+    // can change the boundary. Drop every member of that group together.
+    int32_t outer;
+    c.normal=shadow_interface(w,media,id,prio,front,0,&outer);
+    if (outer>=0) c.outer=shadow_group(&w->objects[outer].m);
+    if (c.outer && c.outer!=c.group)
+      c.ignored=shadow_interface(w,media,id,prio,front,c.outer,&outer);
+  }
+  hits->crossings[hits->n++]=c;
+}
+
 // Evaluate a thin-wall, rough (GGX VNDF), or smooth dielectric boundary.
 // Returns true to continue tracing `r`, or false to terminate the path.
 static inline bool pt_step_glass(
@@ -85,7 +169,7 @@ static inline bool pt_step_glass(
     PtMediumStack *media,const Material **inside,Ray *r,V *weight,V *sum,
     float *lambda,float *spread,float *min_alpha,unsigned *mask,
     V *last_gloss,bool *receiver,bool *caustic,float *pdf,float hit_t,float *last_dist,
-    bool *guide_chain,bool *guide_skip,PtLightGroups *lg,PtGlassSplit *gsplit) {
+    bool *guide_chain,bool *guide_skip,PtLightGroups *lg,PtGlassSplit *gsplit,LampPath *lamp) {
   const Material *m=&o->m;
   if (m->finish.w==BS_DRAW_INSTANCE && m->media.w>0) {
     float eta=1/eff_ior,ci=sat(fabsf(dot(r->d,s->frame.z))),ct_raw;
@@ -118,12 +202,12 @@ static inline bool pt_step_glass(
     V d=r->d;
     if (transmit) {
       *weight*=(t_slab/tt)*rt;
-      bool cs=(((uint32_t)m->origin.w&BS_DRAW_TRANSPARENT_SHADOWS_BIT)!=0u) ||
-              (pt_clear_shadow(w) && m->optic.z==0);
+      bool cs=lamp_filter(w,m);
       if (cs && *pdf>0.f) *last_dist+=hit_t;
       else { if (!cs) *caustic=true; *pdf=0; *last_dist=0.f; }
       if (*thin_cross<16u) { ++(*thin_cross); ++(*limit); }
     } else {
+      *lamp=NoLampProposal;
       *weight*=(r_slab/rr)*rt;
       d=refl;
       *mask=bounce;
@@ -215,6 +299,7 @@ static inline bool pt_step_glass(
     if (!tir) { *receiver=false; if (*guide_chain) *guide_skip=true; }
     *guide_chain=false;
   }
+  *lamp=transmit && *lamp!=NoLampProposal ? CoveredLamp : NoLampProposal;
   *r=(Ray){pt_offset(s,transmit ? -s->geometric : s->geometric),d};
   *pdf=0;
   return true;
