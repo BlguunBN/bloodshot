@@ -18,4 +18,4 @@ void bs_sequence_release(BsSequenceLayer *layer);
 bool bs_sequence_linear(BsSequenceLayer layer, float *out);
 #pragma GCC visibility pop
 
-void bloodshot_canvas_release_sequences(void);
+uint64_t bloodshot_canvas_release_sequences(void);

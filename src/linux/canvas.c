@@ -70,6 +70,7 @@ typedef struct {
   bool armed, aborted;
   uint8_t links[UI_MAX_EXTERNAL], *snapshot;
   BsSequenceLayer sequences[UI_MAX_EXTERNAL];
+  uint64_t sequence_slots;
   uint32_t sequence_w, sequence_h;
   uint64_t version;
 } Frame;
@@ -316,22 +317,7 @@ uint64_t bloodshot_canvas_begin(uint64_t av, uint32_t blur, float weight,
   frame.params.weight = blur ? weight : 1;
   return 1;
 }
-void bloodshot_canvas_sequence_size(uint32_t w, uint32_t h) {
-  frame.sequence_w = w;
-  frame.sequence_h = h;
-}
-void bloodshot_canvas_release_sequences(void) {
-  if (!frame.sequence_w) return;
-  for (unsigned i = 0; i < UI_MAX_EXTERNAL; ++i)
-    bs_sequence_release(&frame.sequences[i]);
-  frame.sequence_w = frame.sequence_h = 0;
-}
-BsSequenceLayer *bs_sequence_slot(uint32_t slot) {
-  return frame.deep && slot && slot <= UI_MAX_EXTERNAL ? &frame.sequences[slot - 1] : NULL;
-}
-bool bs_sequence_size(uint32_t w, uint32_t h) {
-  return w == frame.sequence_w && h == frame.sequence_h;
-}
+#include "sequence_canvas.h"
 
 // Only replace the source of a lone full-frame image. The UI still supplies
 // the encoder; the existing filtered layer path samples associated floats.
@@ -339,18 +325,13 @@ static bool sequence_layer(const ImageInst *image, const QuadInst *quads, uint64
                            uint64_t marker) {
   if (!frame.deep || !frame.armed || !(frame.params.flags & BS_CANVAS_LAYER) ||
       frame.scale != 1 || frame.count || frame.stamps || frame.params.layer[BS_LAYER_BLUR] ||
-      geometry.count || !image || image->flags || (nq && !quads)) return true;
+      geometry.count || !image || (nq && !quads)) return true;
   uint32_t slot = image->image ^ UI_IMAGE_EXTERNAL;
   if (!slot || slot > UI_MAX_EXTERNAL || marker != ((1ull << 32) | slot)) return true;
   BsSequenceLayer layer = frame.sequences[slot - 1];
   if (!layer.decode || layer.host != frame.host || layer.w != frame.w || layer.h != frame.h)
     return true;
-  const float full[4] = {0, 0, frame.w, frame.h}, uv[4] = {0, 0, 1, 1}, none[4] = {0};
-  if (memcmp(&image->rect, full, sizeof full) || memcmp(&image->uv, uv, sizeof uv) ||
-      (memcmp(&image->clip, none, sizeof none) && memcmp(&image->clip, full, sizeof full)))
-    return true;
-  for (unsigned i = 0; i < 4; ++i)
-    if (image->tint[i] != 1) return true;
+  if (!sequence_full_image(image, frame.w, frame.h)) return true;
   for (uint64_t i = 0; i < nq; ++i) {
     const QuadInst *q = &quads[i];
     if (q->kind || q->flags || q->rect[2] || q->rect[3] || q->shadow[3] || q->second_ink[3])

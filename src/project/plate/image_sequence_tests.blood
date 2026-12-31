@@ -137,6 +137,11 @@ priv fn seq_test_render_manifest_frame(manifest: ProjectManifest, frame: u64, de
     for i in start..(frame + 1) {
         let t_ns = frame_to_ns(i, spec.fps)
         eval_scene_frame_host_into(scene, i, t_ns, sh.window, mut ev.stage, mut ev.slab, mut ev.scratch, mut ev.fb)
+        // Inspect before the next begin or shell teardown can hide a missed
+        // release, including when a later slot failed to bind.
+        defer {
+            if std.os.target() is .Linux { assert Host.canvas_release_sequences() == 0 }
+        }
         capture_scene_bgra(scene, spec, t_ns, mut sh, mut ev.stage, mut ev.slab, mut ev.scratch, mut ev.fb, mut lx, mut out)?
     }
     if deep_alpha is .Some(expected) {
