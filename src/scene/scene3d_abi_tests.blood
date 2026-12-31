@@ -324,6 +324,23 @@ test "bloodshot.scene3d_abi: backface culling preserves group bits and closed di
     assert s.params.len() == 4 * INST_WORDS
 }
 
+test "bloodshot.scene3d_abi: active subsurface walks retain the back faces used to exit" {
+    let s = Scene3D {}
+    let mesh = MeshId { index: 0u32 }
+    let walk = Material3D { cull_backfaces: true, subsurface_random_walk: true }
+    s.instance(mesh, Transform3D {}, Material3D { subsurface: 0.1, ..walk.clone() })
+    s.instance(mesh, Transform3D {}, Material3D { subsurface_radius: v3(0.0, 0.02, 0.0), ..walk.clone() })
+    s.instance(mesh, Transform3D {}, walk)
+    s.instance(mesh, Transform3D {}, Material3D { cull_backfaces: true, subsurface: 0.1 })
+    for i in 0..4u64 {
+        let base = i * INST_WORDS
+        let active = i < 2
+        assert (s.params[base + INST_DIFFUSE_TRANSMISSION] < 0.0) == active
+        let tag = if active { 1.0f32 } else { 1.0f32 + INST_CULL_BACKFACES }
+        assert s.params[base + INST_ORIGIN + 3] == tag
+    }
+}
+
 test "bloodshot.scene3d_abi: analytic and triangle medium boundaries always retain exit faces" {
     let cam = Camera3D { eye: v3(0.0, 0.0, 2.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 32.0, focus_distance: 2.0 }
     let mesh = MeshId { index: 0u32 }

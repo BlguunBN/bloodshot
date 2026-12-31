@@ -414,9 +414,7 @@ priv fn Scene3D.place_mesh(mut s: Scene3D, mesh: MeshId, m: Transform3D, mat: Ma
     let ctl4 = if is_inst { ui.clamp01(mat.print_mix) } else { scatter }
     let tr_rough = if is_inst { mat.transmission_roughness } else { 0.0f32 }
     let through = if is_inst {
-        if mat.subsurface_random_walk && mat.diffuse_transmission == 0.0
-            && (mat.subsurface > 0.0 || mat.subsurface_radius.x > 0.0
-                || mat.subsurface_radius.y > 0.0 || mat.subsurface_radius.z > 0.0) {
+        if subsurface_walk_active(mat) {
             let g_raw = if is_finite_f32_bits(mat.subsurface_anisotropy) { mat.subsurface_anisotropy } else { 0.0f32 }
             let g = std.num.max<f32>(-INST_SSS_RW_ANISO_MAX, std.num.min<f32>(INST_SSS_RW_ANISO_MAX, g_raw))
             -(INST_SSS_RW_BIAS + g)

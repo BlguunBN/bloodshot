@@ -231,7 +231,7 @@ priv enum PickFaces { Both, Counterclockwise, Clockwise }
 // Inverse-transforming the ray already accounts for a reflected instance.
 // Only world-space triangles need an explicit winding reversal.
 priv fn pick_faces(kind: f32, tag: f32, mirrored: bool) -> PickFaces {
-    if kind != DRAW_KIND_INSTANCE || (tag.to_u32() & INST_CULL_BACKFACES.to_u32()) == 0u32 { return .Both }
+    if kind != DRAW_KIND_INSTANCE || !instance_culls_backfaces(tag) { return .Both }
     if mirrored { .Clockwise } else { .Counterclockwise }
 }
 

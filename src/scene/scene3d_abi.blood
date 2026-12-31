@@ -76,6 +76,10 @@ priv const INST_ORIGIN_TAG_MAX: f32 = 8191.0
 priv const INST_CULL_BACKFACES: f32 = 262144.0
 priv const INST_ALPHA_CUTOFF: u64 = 35
 
+priv fn instance_culls_backfaces(tag: f32) -> bool {
+    tag >= 0.0 && tag <= 16777215.0 && (tag.to_u32() & INST_CULL_BACKFACES.to_u32()) != 0u32
+}
+
 // Draw-record tags stored in row 7 `.w` (slot 31), matching `enum BmDrawKind`.
 priv const DRAW_KIND_LENS: f32 = -12.0
 priv const DRAW_KIND_FOG: f32 = -11.0

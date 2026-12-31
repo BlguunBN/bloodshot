@@ -43,7 +43,8 @@ pub struct Material3D {
     pub camera_visible: bool = true
     /// Cull back-facing triangles by mesh-local winding on ordinary instances,
     /// including secondary and shadow rays. Closed refractive solids, active
-    /// media and nested air cavities retain both faces so rays can exit.
+    /// media, nested air cavities and active subsurface random walks retain
+    /// both faces so rays can exit.
     /// Native materials default to two-sided.
     pub cull_backfaces: bool = false
     /// Optional shadow-ignore tag (`1..255`, `0` = none) skipped when equal to a light's `ignore`
@@ -253,9 +254,15 @@ priv fn material_cauchy_b(mat: Material3D) -> f32 {
     mat.dispersion
 }
 
+priv fn subsurface_walk_active(mat: Material3D) -> bool {
+    mat.subsurface_random_walk && mat.diffuse_transmission == 0.0 &&
+        (mat.subsurface > 0.0 || mat.subsurface_radius.x > 0.0 ||
+         mat.subsurface_radius.y > 0.0 || mat.subsurface_radius.z > 0.0)
+}
+
 // Analytic null boxes and triangle traversal must see the same entry and exit boundaries.
 priv fn requires_exit_face(mat: Material3D) -> bool {
-    mat.medium.volume.index > 0u32 ||
+    mat.medium.volume.index > 0u32 || subsurface_walk_active(mat) ||
         (mat.ior == 1.0 && mat.dielectric_priority > 0u8) ||
         (mat.ior > 1.0 && mat.transmission > 0.0 && mat.thin_thickness == 0.0)
 }
