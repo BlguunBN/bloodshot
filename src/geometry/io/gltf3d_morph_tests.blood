@@ -17,6 +17,7 @@ priv struct MorphFixture {
     nodes: str = "{\"mesh\":0},{\"mesh\":0,\"weights\":[1]}"
     roots: str = "0,1"
     tangent: bool = false
+    other_meshes: str = ""
 }
 
 priv fn morph_fixture(f: MorphFixture) -> Vec<u8> {
@@ -60,7 +61,8 @@ priv fn morph_fixture(f: MorphFixture) -> Vec<u8> {
     let semantic = if f.normals { "NORMAL" } else { "POSITION" }
     let tangent = if f.tangent { ",\"TANGENT\":3" } else { "" }
     let delta = if f.tangent { ",\"TANGENT\":2" } else { "" }
-    out.push_str("\"meshes\":[{${f.defaults}\"primitives\":[{\"attributes\":{\"POSITION\":0${normal}${tangent}},\"targets\":[{\"${semantic}\":1${delta}}]}]}],")
+    out.push_str("\"materials\":[{\"name\":\"other\"}],")
+    out.push_str("\"meshes\":[{${f.defaults}\"primitives\":[{\"attributes\":{\"POSITION\":0${normal}${tangent}},\"targets\":[{\"${semantic}\":1${delta}}]}]}${f.other_meshes}],")
     out.push_str("\"nodes\":[${f.nodes}],\"scenes\":[{\"nodes\":[${f.roots}]}]}")
     pack_material_source_glb(std.text.from_utf8_slice(out.view_of()) ?? "",bin.view_of())
 }
@@ -145,4 +147,36 @@ test "glTF all overrides skip unused defaults while the mesh library retains the
     assert expect_glb_error(bad.view_of()).contains("weight")
     let invalid = morph_fixture(MorphFixture { defaults: "", nodes: "{\"mesh\":0},{\"mesh\":0,\"weights\":[0,0]}" })
     assert expect_glb_error(invalid.view_of()).contains("weight")
+}
+
+test "glTF morph streams share across source meshes by target accessors and effective weights" {
+    let same = ",{\"weights\":[0.5],\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0,\"targets\":[{\"POSITION\":1}]}]}"
+    let other = ",{\"weights\":[0.5],\"primitives\":[{\"attributes\":{\"POSITION\":0},\"targets\":[{\"POSITION\":2}]}]}"
+    let data = morph_fixture(MorphFixture {
+        other_meshes: "${same}${other}", roots: "0,1,2,3"
+        nodes: "{\"mesh\":0},{\"mesh\":1},{\"mesh\":2},{\"mesh\":1,\"weights\":[1]}"
+    })
+    let g = Geometry3D {}
+    let draws = g.glb_scene(data.view_of())?
+    assert draws.len() == 4 && g.spans.len() == 12
+    assert draws[0].part.mesh.index == draws[1].part.mesh.index
+    assert draws[0].part.source_mesh == 0 && draws[1].part.source_mesh == 1
+    assert draws[0].part.source_material is .None && draws[1].part.material_name == "other"
+    assert draws[2].part.mesh.index != draws[0].part.mesh.index
+    assert draws[3].part.mesh.index != draws[1].part.mesh.index
+    assert g.vertices[2] == 1.0 && g.vertices[24] == 0.5 && g.vertices[50] == 2.0
+    let library = Geometry3D {}
+    let parts = library.glb(data.view_of())?
+    assert parts.len() == 3 && library.spans.len() == 8
+    assert parts[0].mesh.index == parts[1].mesh.index && parts[0].mesh.index != parts[2].mesh.index
+}
+
+test "glTF explicit empty morph weights fail on meshes and nodes" {
+    for f in [
+        MorphFixture { defaults: "\"weights\":[]," },
+        MorphFixture { nodes: "{\"mesh\":0},{\"mesh\":0,\"weights\":[]}" },
+    ] {
+        let data = morph_fixture(f)
+        assert expect_glb_error(data.view_of()).contains("empty morph weights")
+    }
 }

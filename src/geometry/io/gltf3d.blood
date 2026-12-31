@@ -55,18 +55,18 @@ priv struct GlbPrimitive {
 // Only key on what glb_primitive consumes, scoped to this one document.
 @derive(Eq, Hash)
 priv struct GlbStreams {
-    morph: Option<u64>
+    morph: Option<GlbMorphKey>
     positions: u64, normals: Option<u64>, uv: Option<u64>, indices: Option<u64>
     tint: Option<u64>, source: Option<u64>, uv_transform: GlbUvTransformKey, vertex_alpha: bool
 }
 @derive(std.Json)
-priv struct GlbMesh { primitives: Vec<GlbPrimitive>, weights: Vec<f32> = [] }
+priv struct GlbMesh { primitives: Vec<GlbPrimitive>, weights: Option<Vec<f32>> }
 @derive(std.Json)
 priv struct GlbNode {
     name: str = ""
     children: Vec<u64> = []
     mesh: Option<u64>, skin: Option<u64>
-    weights: Vec<f32> = []
+    weights: Option<Vec<f32>>
     matrix: Option<Vec<f32>>, translation: Option<Vec<f32>>
     rotation: Option<Vec<f32>>, scale: Option<Vec<f32>>
 }
@@ -262,6 +262,8 @@ priv fn gltf_json(data: [u8]) -> GlbRoot fails { Error } {
     if doc.asset.version != "2.0" || doc.buffers.len() == 0 {
         fail err(ErrorKind.Io,"glTF: expected 2.0 document with at least one buffer")
     }
+    for mesh in doc.meshes { validate_weights(mesh.weights)? }
+    for node in doc.nodes { validate_weights(node.weights)? }
     gltfuri_validate_images(doc.images.view_of())?
     validate_required_extensions(doc.extensionsRequired.view_of())?
     validate_required_material_extensions(doc.extensionsRequired.view_of(), doc.materials.view_of())?
@@ -298,25 +300,23 @@ priv fn glb_parts(mut g: Geometry3D, doc: GlbRoot, bin: [u8], files: [GltfFile],
     let staging = Geometry3D { map_count: g.map_count }
     let cache = init_map_cache(doc.images.len())
     let geometry: Map<GlbStreams, u32> = Map.new()
+    let targets: Map<Vec<GlbTarget>,u64> = Map.new()
+    let vectors: Map<Vec<u32>,u64> = Map.new()
+    let empty: [f32; 0] = []
     let parts: Vec<GlbPart3D> = []
     let remaining = 16_777_216u64
     for pose in poses {
         let i = pose.mesh
-        let weights = if pose.node is .Some(node) { doc.nodes[node].weights.view_of() }
-            else { doc.meshes[i].weights.view_of() }
+        let defaults = morph_weights(doc.meshes[i].weights,empty)
+        let weights = if pose.node is .Some(node) { morph_weights(doc.nodes[node].weights,empty) }
+            else { defaults }
+        let vector = intern_morph(mut vectors,weight_bits(weights))
         for prim in doc.meshes[i].primitives {
             if prim.mode != 4 { fail err(ErrorKind.Io,"glTF: TRIANGLES required") }
             if prim.targets.len() != doc.meshes[i].primitives[0].targets.len() ||
-                (doc.meshes[i].weights.len() != 0 && doc.meshes[i].weights.len() != prim.targets.len()) ||
+                (defaults.len != 0 && defaults.len != prim.targets.len()) ||
                 (weights.len != 0 && weights.len != prim.targets.len()) {
                 fail err(ErrorKind.Io,"glTF: inconsistent morph target or weight count")
-            }
-            if prim.targets.len() > 0 {
-                let pos = glb_stream(doc,prim.attributes.POSITION,"VEC3",bufs)?
-                let count = if prim.indices is .Some(id) { glb_stream(doc,id,"SCALAR",bufs)?.count } else { pos.count }
-                let cost = if count > pos.count { count } else { pos.count }
-                if cost > remaining { fail err(ErrorKind.Io,"glTF: morph geometry exceeds vertex budget") }
-                remaining -= cost
             }
             let (mat, uv_xf, keep_alpha, mat_name) = if prim.material is .Some(k) {
                 if k >= doc.materials.len() { fail err(ErrorKind.Io,"glTF: material index out of range") }
@@ -325,13 +325,22 @@ priv fn glb_parts(mut g: Geometry3D, doc: GlbRoot, bin: [u8], files: [GltfFile],
                 (m, material_uv_transform(doc.materials[k])?, va.varying && m.alpha_map.index != 0u32, doc.materials[k].name.clone())
             } else { (Material3D { albedo: v3(1.0,1.0,1.0), roughness: 1.0, metallic: 1.0 }, GlbUvTransform {}, false, "") }
             let key = GlbStreams {
-                morph: if prim.targets.len() > 0 { .Some(parts.len()) } else { .None }
+                morph: if prim.targets.len() > 0 {
+                    .Some(GlbMorphKey { targets: intern_morph(mut targets,prim.targets), vector })
+                } else { .None }
                 positions: prim.attributes.POSITION, normals: prim.attributes.NORMAL
                 uv: prim.attributes.TEXCOORD_0, indices: prim.indices
                 tint: prim.attributes.COLOR_0, source: prim.attributes._GENERATED
                 uv_transform: transform_cache_key(uv_xf), vertex_alpha: keep_alpha
             }
             let mesh = if geometry.get_cloned(key) is .Some(id) { id } else {
+                if prim.targets.len() > 0 {
+                    let pos = glb_stream(doc,prim.attributes.POSITION,"VEC3",bufs)?
+                    let count = if prim.indices is .Some(id) { glb_stream(doc,id,"SCALAR",bufs)?.count } else { pos.count }
+                    let cost = if count > pos.count { count } else { pos.count }
+                    if cost > remaining { fail err(ErrorKind.Io,"glTF: morph geometry exceeds vertex budget") }
+                    remaining -= cost
+                }
                 let local = glb_primitive(doc,bin,files,bufs,prim,uv_xf,weights,mut staging)?
                 if local.index == MESH_INVALID_ID { fail err(ErrorKind.Io,"glTF: invalid or overflowing mesh primitive") }
                 if keep_alpha { stamp_primitive_alpha(doc,bin,files,bufs,prim,local,mut staging)? }
