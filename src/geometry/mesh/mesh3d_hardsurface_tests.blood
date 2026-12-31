@@ -610,6 +610,47 @@ test "bloodshot.hardsurface: sharp caps keep collinear wall vertices and reject 
     assert thin.indices.is_empty() && thin.positions.is_empty()
 }
 
+test "bloodshot.hardsurface: a short chamfer wall retries without losing the independent hole bevel" {
+    let outer: Vec<Point2> = [
+        pt2(-2.0, -2.0), pt2(0.0, -2.0), pt2(2.0e-6, -2.0),
+        pt2(2.0, -2.0), pt2(2.0, 2.0), pt2(-2.0, 2.0),
+    ]
+    let holes: Vec<Vec<Point2>> = []
+    let opts = PrintExportOptions { scale: .Some(1.0), seat_on_bed: false }
+    // The middle strip's shortest quad has diagonal cross length 2.4e-13.
+    // A sharp wall at the same depth recovers it (1.2e-11).
+    let m = Mesh3D.extrude_polygon(outer, holes, ExtrudeOptions { depth: 3.0e-6, bevel: 1.47e-6 })
+    assert m.indices.len() == 3 * (2 * 4 + 6 * 2)
+    let audit = audit_print_mesh(m, opts)?
+    assert audit.boundary_edges == 0 && audit.is_watertight
+
+    holes.push(rounded_rect_pts(2.0, 2.0, 0.0, 0))
+    let plate = Mesh3D.extrude_polygon(outer, holes, ExtrudeOptions {
+        depth: 3.0e-6, bevel: 1.47e-6, hole_bevel: .Some(1.25e-6)
+    })
+    // Ten triangles per cap, six sharp outer walls and three strips of four hole walls.
+    assert plate.indices.len() == 3 * (2 * 10 + 6 * 2 + 3 * 4 * 2)
+    let plate_audit = audit_print_mesh(plate, opts)?
+    assert plate_audit.boundary_edges == 0 && plate_audit.is_watertight
+
+    // Reverse the roles. At twice the depth, halving the hole width once
+    // leaves a viable bevel while the outer width stays at its requested value.
+    let frame = rounded_rect_pts(8.0, 8.0, 0.0, 0)
+    let inset = Mesh3D.extrude_polygon(frame, [outer], ExtrudeOptions {
+        depth: 6.0e-6, bevel: 2.0e-6, hole_bevel: .Some(2.94e-6)
+    })
+    let inset_audit = audit_print_mesh(inset, opts)?
+    assert inset_audit.boundary_edges == 0 && inset_audit.is_watertight
+    let saw_outer = false
+    let saw_hole = false
+    for i in 0..inset.positions.len() {
+        let p = inset.positions[i]
+        if p.x == 4.0 && p.z == 3.0e-6f32 - 2.0e-6f32 { saw_outer = true }
+        if p.x == 2.0 && p.z == 3.0e-6f32 - 1.47e-6f32 { saw_hole = true }
+    }
+    assert saw_outer && saw_hole
+}
+
 test "bloodshot.hardsurface: collapsed f32 Z steps preserve the other independent bevel" {
     let outer = rounded_rect_pts(20.0, 20.0, 0.0, 0)
     for outer_valid in [true, false] {

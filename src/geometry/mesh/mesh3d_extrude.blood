@@ -244,10 +244,25 @@ priv fn PolyPt.ring_pair_scale(ra: [PolyPt], da: [PolyPt], ba: f64, rb: [PolyPt]
     std.f64.min(1.0, best * 0.9)
 }
 
-/// True when every emitted bevel/fillet station keeps strictly rising `f32` Z, non-zero edges, and winding.
-priv fn PolyPt.f32_bevel_ok(base: [PolyPt], cap: [PolyPt], is_outer: bool, z_back: f32, z_front: f32, bev: f32, segs: u64) -> bool {
+/// Check the exact quads used by sharp walls and flat chamfers. Rounded
+/// fillets emit their own triangles directly between stations.
+priv fn PolyPt.strip_ok(lo: [PolyPt], z_lo: f32, hi: [PolyPt], z_hi: f32) -> bool {
+    for i in 0..lo.len {
+        if flat_quad_normal(PolyPt.strip_corners(lo, z_lo, hi, z_hi, i)) is .None { return false }
+    }
+    true
+}
+
+priv fn PolyPt.f32_ring_ok(base: [PolyPt], cap: [PolyPt], is_outer: bool, z_back: f32, z_front: f32, bev: f32, segs: u64) -> bool {
     let n = base.len
     if n < 3 { return false }
+    if bev == 0.0 { return PolyPt.strip_ok(base, z_back, base, z_front) }
+    if segs == 1 {
+        let lo = z_back + bev
+        let hi = z_front - bev
+        if !PolyPt.strip_ok(base, lo, base, hi) || !PolyPt.strip_ok(cap, z_back, base, lo) ||
+            !PolyPt.strip_ok(base, hi, cap, z_front) { return false }
+    }
     let sts = FilletStation.build(z_back, z_front, bev, segs, 0.0)
     for k in 0..sts.len() {
         let st = sts[k]
@@ -479,17 +494,24 @@ priv fn triangulate_ear_clip(poly: [PolyPt]) -> Vec<(u64, u64, u64)> {
     tris
 }
 
+@inline
+priv fn PolyPt.strip_corners(lo: [PolyPt], z_lo: f32, hi: [PolyPt], z_hi: f32, i: u64) -> [V3; 4] {
+    let j = (i + 1) % lo.len
+    [
+        v3(lo[i].x.to_f32(), lo[i].y.to_f32(), z_lo),
+        v3(lo[j].x.to_f32(), lo[j].y.to_f32(), z_lo),
+        v3(hi[j].x.to_f32(), hi[j].y.to_f32(), z_hi),
+        v3(hi[i].x.to_f32(), hi[i].y.to_f32(), z_hi),
+    ]
+}
+
 priv fn Mesh3D.push_ring_strip(mut m: Mesh3D, lo_ring: [PolyPt], z_lo: f32, hi_ring: [PolyPt], z_hi: f32, uv_scale: f32, v0: f32, v1: f32) {
     let n = lo_ring.len
     let u = 0.0f32
     for i in 0..n {
-        let j = (i + 1) % n
-        let a0 = v3(lo_ring[i].x.to_f32(), lo_ring[i].y.to_f32(), z_lo)
-        let a1 = v3(lo_ring[j].x.to_f32(), lo_ring[j].y.to_f32(), z_lo)
-        let b1 = v3(hi_ring[j].x.to_f32(), hi_ring[j].y.to_f32(), z_hi)
-        let b0 = v3(hi_ring[i].x.to_f32(), hi_ring[i].y.to_f32(), z_hi)
-        let du = std.f32.max(a0.distance(a1), b0.distance(b1)) * uv_scale
-        m.push_quad([a0, a1, b1, b0], UV3D { u, v: v0 }, UV3D { u: u + du, v: v1 })
+        let q = PolyPt.strip_corners(lo_ring, z_lo, hi_ring, z_hi, i)
+        let du = std.f32.max(q[0].distance(q[1]), q[3].distance(q[2])) * uv_scale
+        m.push_quad(q, UV3D { u, v: v0 }, UV3D { u: u + du, v: v1 })
         u += du
     }
 }
@@ -662,12 +684,17 @@ pub fn Mesh3D.extrude_polygon(outer: [Point2], holes: [Vec<Point2>], options: Ex
         let has_o = outer_bev > 1.0e-6; let has_h = hole_bev > 1.0e-6
         if !has_o { outer_bev = 0.0 }; if !has_h { hole_bev = 0.0 }
         cap_outer = if has_o { PolyPt.inset(outer_ring, outer_bev.to_f64()) } else { outer_ring.clone() }
-        let outer_ok = !has_o || PolyPt.f32_bevel_ok(outer_ring, cap_outer, true, z_back, z_front, outer_bev, segs)
+        let outer_ok = PolyPt.f32_ring_ok(outer_ring, cap_outer, true, z_back, z_front, outer_bev, segs)
+        if !outer_ok && !has_o { return m }
         let holes_ok = true
         cap_holes = Vec.with_capacity(hole_rings.len())
         for h in 0..hole_rings.len() {
             let ih = if has_h { PolyPt.inset(hole_rings[h], hole_bev.to_f64()) } else { hole_rings[h].clone() }
-            if has_h && !PolyPt.f32_bevel_ok(hole_rings[h], ih, false, z_back, z_front, hole_bev, segs) { holes_ok = false; break }
+            if !PolyPt.f32_ring_ok(hole_rings[h], ih, false, z_back, z_front, hole_bev, segs) {
+                if !has_h { return m }
+                holes_ok = false
+                break
+            }
             cap_holes.push(move ih)
         }
         if outer_ok && holes_ok {
@@ -710,13 +737,9 @@ pub fn Mesh3D.extrude_polygon(outer: [Point2], holes: [Vec<Point2>], options: Ex
         m.triangle(b_base + a, b_base + c, b_base + b)
     }
 
-    // push_quad can discard a strip face below its area threshold. Never
-    // return the caps with a missing wall, even on a sharp extrusion.
-    let expected = m.indices.len() + 6 * outer_ring.len() * (if outer_bev > 0.0 { 2 * segs + 1 } else { 1 })
     m.push_beveled_ring(outer_ring, cap_outer, z_back, z_front, outer_bev, segs, uv_s)
     for h in 0..hole_rings.len() {
-        expected += 6 * hole_rings[h].len() * (if hole_bev > 0.0 { 2 * segs + 1 } else { 1 })
         m.push_beveled_ring(hole_rings[h], cap_holes[h], z_back, z_front, hole_bev, segs, uv_s)
     }
-    if m.indices.len() == expected { m } else { Mesh3D {} }
+    m
 }
