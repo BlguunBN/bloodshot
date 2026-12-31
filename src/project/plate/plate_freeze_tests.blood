@@ -1,0 +1,113 @@
+/// Freeze planning and on-disk take round trips without a live producer.
+namespace bloodshot
+
+priv fn freeze_test_picture() -> Vec<u8> {
+    let header = proj_ls_header(16, 16)
+    let first = header.len() + 16u64 * 8u64
+    let row = 16u64 * 8u64
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(header.view_of())
+    for y in 0u64..16u64 { bytes.push_u64_le(first + y * (row + 8u64)) }
+    for y in 0u32..16u32 {
+        bytes.push_u32_le(y)
+        bytes.push_u32_le(row.to_u32())
+        for _ in 0..row { bytes.push_byte(0u8) }
+    }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+test "project.freeze: trim 5 through 7 keeps source numbers, hashes and an importable three-picture take" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, Host } {
+        let dir = "target/bloodshot_freeze_trim"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let base = std.sys.Fs.resolve(dir)?
+        let source = "$base/input.exr"
+        std.sys.Fs.write(source, freeze_test_picture())?
+        let doc = proj_parse_json(
+            r#"{"version":1,"rate":"24","size":[16,16],"media":{"a":{"type":"stream_plate","source":"input.exr","session":"trim","frame_origin":1,"frames":12}},"clips":[{"id":"cut","src":"a","at":0,"in":4,"duration":3,"track":0}]}"#
+        )?
+        let val = proj_validate_doc(doc, base, false)?
+        let src = pjson_clone(val.media[0].json)
+        let full = freeze_frames(src, "a", .None)?
+        assert full.len() == 12 && full[0] == 1 && full[11] == 12
+        let plan = proj_bi_needed_frames(doc, val.media.view_of(), 0, proj_extent(doc))?
+        let frames = freeze_frames(src, "a", .Some(move plan))?
+        assert frames.len() == 3 && frames[0] == 5 && frames[1] == 6 && frames[2] == 7
+        let meta = pjson_get(src, "stream_plate") ?? PJson.Null
+        let paths = Map.new<i64, str>()
+        for i in 0..frames.len() { let _ = paths.insert(frames[i], source.clone()) }
+        let rep = proj_parse_json(r#"{"cached_count":2,"rendered_count":1}"#)?
+        let row = seal_freeze_runs(doc, meta, "$base/a", frames.view_of(), paths, rep)?
+        assert (pjson_get_i64(row, "cached") ?? 0) == 2
+        assert (pjson_get_i64(row, "rendered") ?? 0) == 1
+        assert !pjson_has(row, "runs")
+        let path = pjson_get_str(row, "take") ?? ""
+        let take = proj_tk_validate(path, true)?
+        assert take.frame_origin == 5 && take.avail_first == 5 && take.avail_last == 8
+        assert take.passes[0].paths[0].ends_with("frame_0005.exr")
+        assert take.passes[0].paths[2].ends_with("frame_0007.exr")
+        let files = std.sys.Fs.list("$base/a/plates")?
+        assert files.len() == 4
+        let edit_doc = proj_tk_build_project(path, "$base/edit.json", .None, "linear", true)?
+        let imported = proj_validate_doc(edit_doc, base, false)?
+        assert proj_extent(edit_doc) == 3
+        assert (pjson_get_i64(imported.media[0].json, "frame_origin") ?? 0) == 5
+        std.sys.Fs.write_atomic("$base/a/plates/frame_0006.exr", "changed")?
+        assert (try proj_tk_validate(path, true)).is_err()
+    }
+}
+
+test "project.freeze: repeated, reverse, picture, held and ramped clips seal only continuous runs" {
+    provide { std.sys.SystemFs } {
+        let dir = "target/bloodshot_freeze_runs"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let base = std.sys.Fs.resolve(dir)?
+        let source = "$base/input.exr"
+        std.sys.Fs.write(source, freeze_test_picture())?
+        let spec = proj_parse_json(r#"{"type":"stream_plate","source":"input.exr","session":"runs","frame_origin":-2,"frames":16}"#)?
+        let media: Vec<ProjMediaMetadata> = [proj_bi_resolve("a", spec, base, "media.a", 16, 16, rat_from_i64(24))?]
+        let doc = proj_parse_json(
+            r#"{"rate":"24","size":[16,16],"clips":[{"src":"a","at":20,"in":8,"duration":2,"speed":"-1"},{"src":"a","at":3,"in":0,"duration":2,"clock":"pictures"},{"src":"a","at":9,"in":7,"duration":3,"speed":"0"},{"src":"a","at":25,"in":0,"duration":4,"speed":"1/2"},{"src":"a","at":32,"in":8,"duration":2,"audio":false,"ramp":{"keys":[{"at":0,"speed":"2","hold":true},{"at":2,"speed":"1"}]}},{"src":"a","at":40,"in":3,"duration":2,"opacity":0}]}"#
+        )?
+        let plan = proj_bi_needed_frames(doc, media.view_of(), 0, proj_extent(doc))?
+        let frames = freeze_frames(media[0].json, "a", .Some(move plan))?
+        assert frames.len() == 5 && frames[0] == -2 && frames[1] == -1
+        assert frames[2] == 5 && frames[3] == 6 && frames[4] == 8
+        let paths = Map.new<i64, str>()
+        for i in 0..frames.len() { let _ = paths.insert(frames[i], source.clone()) }
+        let meta = pjson_get(media[0].json, "stream_plate") ?? PJson.Null
+        let row = seal_freeze_runs(doc, meta, "$base/a", frames.view_of(), paths, PJson.Obj([]))?
+        let runs = pjson_arr_items(pjson_get(row, "runs") ?? PJson.Null)
+        assert runs.len() == 3 && !pjson_has(row, "available")
+        let starts = [-2i64, 5i64, 8i64]
+        let ends = [0i64, 7i64, 9i64]
+        for i in 0..runs.len() {
+            let take = proj_tk_validate(pjson_get_str(runs[i], "take") ?? "", true)?
+            assert take.avail_first == starts[i] && take.avail_last == ends[i]
+        }
+    }
+}
+
+test "project.freeze: used-only skips an unused selection without contacting the producer" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture,
+        std.sys.SystemProcess, Host, TextHost
+    } {
+        let dir = "target/bloodshot_freeze_unused"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.write_atomic("$dir/input.scene", "scene")?
+        let path = "$dir/edit.json"
+        std.sys.Fs.write_atomic(path,
+            r#"{"version":1,"rate":"24","size":[16,16],"media":{"a":{"type":"stream_plate","source":"input.scene","session":"used","frames":12},"b":{"type":"stream_plate","source":"input.scene","session":"unused"}},"clips":[{"id":"cut","src":"a","at":0,"in":4,"duration":3,"track":0}]}"#
+        )?
+        let (rc, out, err_text) = proj_test_capture(["freeze", path, "--used-only", "--media", "b", "-o", "$dir/out"])
+        assert rc == 0u8 && err_text.len() == 0
+        let result = proj_parse_json(out)?
+        assert pjson_eq_py(pjson_get(result, "takes") ?? PJson.Null, PJson.Obj([]))
+        let entries = std.sys.Fs.list("$dir/out")?
+        assert entries.len() == 0
+    }
+}
