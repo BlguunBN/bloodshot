@@ -128,13 +128,17 @@ priv fn seq_test_render_manifest_frame(manifest: ProjectManifest, frame: u64, ch
     let sh = open_headless_for(spec, scene.title, scene.fonts.view_of(), scene.images.view_of())?
     defer sh.close()
     let ev = EvalHarness.new(scene)
-    let t_ns = frame_to_ns(frame, spec.fps)
-    eval_scene_frame_host_into(scene, frame, t_ns, sh.window, mut ev.stage, mut ev.slab, mut ev.scratch, mut ev.fb)
     let lx = PostScratch.new()
     let n = spec.frame_bytes()
     let pixels = std.buf.filled<u8>(n, 0u8)
     let out = std.buf.slice_mut<u8>(mut pixels, 0, n)
-    capture_scene_bgra(scene, spec, t_ns, mut sh, mut ev.stage, mut ev.slab, mut ev.scratch, mut ev.fb, mut lx, mut out)?
+    // Exercise slot reuse across the transparent sequence's preceding pictures.
+    let start = if manifest.transparent { 0u64 } else { frame }
+    for i in start..(frame + 1) {
+        let t_ns = frame_to_ns(i, spec.fps)
+        eval_scene_frame_host_into(scene, i, t_ns, sh.window, mut ev.stage, mut ev.slab, mut ev.scratch, mut ev.fb)
+        capture_scene_bgra(scene, spec, t_ns, mut sh, mut ev.stage, mut ev.slab, mut ev.scratch, mut ev.fb, mut lx, mut out)?
+    }
     if check_deep {
         assert spec.deep
         let raw = std.buf.filled<u8>(2 * n, 0u8)
@@ -146,6 +150,10 @@ priv fn seq_test_render_manifest_frame(manifest: ProjectManifest, frame: u64, ch
         let b = rgba[at + 4].to_u16() | (rgba[at + 5].to_u16() << 8)
         // All three input codes would collapse to 128 through the UI target.
         assert r > 32600u16 && r < g && g < b && b < 33200u16
+        if manifest.transparent {
+            let a = rgba[at + 6].to_u16() | (rgba[at + 7].to_u16() << 8)
+            assert a >= 32760u16 && a <= 32776u16
+        }
     }
     let res: Vec<u8> = Vec.with_capacity(n)
     for i in 0..n { res.push(out[i]) }
@@ -649,7 +657,7 @@ test "image_sequence: native render preserves alpha, source-rate, JPEG, negative
         }
         let nf0 = seq_test_render_manifest_frame(nman, 0)?
         assert nf0[center] > 230u8 && nf0[center + 2] < 10u8
-        if std.os.target_os() == 1u8 {
+        if std.os.target_os() == 1u8 || std.os.target_os() == 0u8 {
             std.sys.Fs.write(nm1, seq_test_png_rgba16(16u32, 16u32, 32790u16, 32890u16, 32990u16, 65535u16))?
             let _ = seq_test_render_manifest_frame(nman, 0, true)?
         }
@@ -703,5 +711,56 @@ test "image_sequence: native render preserves alpha, source-rate, JPEG, negative
         let exr_bad = open_exr_plate_seq(1u32, 1, 1, pat, "")?
         defer exr_bad.close()
         assert Host.exr_plate_bind(exr_bad.plate().handle, 0, shell.host_handle(), 0, 1) == 0
+    }
+}
+
+test "image_sequence: Linux reuses a deep slot for fractional alpha and honors a smaller image rect" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.SystemFs, ui.WindowHost, Host, TextHost } {
+        let .Some(dir) = open_test_dir("imgseq_linear") else { assert false; return }
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let first = "$dir/first.png"
+        let second = "$dir/second.png"
+        std.sys.Fs.write(first, seq_test_png_rgba16(16u32, 16u32, 65535u16, 0u16, 0u16, 65535u16))?
+        std.sys.Fs.write(second, seq_test_png_rgba16(16u32, 16u32, 32790u16, 32890u16, 32990u16, 32768u16))?
+        let manifest = ProjectManifest {
+            width: 16u32, height: 16u32, rate_num: 24, rate_den: 1, start: 0, end: 4
+            transparent: true, codec: "png", quality: 90u8, files: []
+            exr_sequences: [ProjectExrSequence {
+                kind: 6u32, frame_origin: 0, count: 2, spec: "$first\n$second", rate_num: 24, rate_den: 1
+            }]
+            clips: [
+                ProjectClip {
+                    exr_seq: 1u32, file: 0, at: 0, duration: 2, source_in: 0, speed_num: 1, speed_den: 1
+                    rect: [0.0f32, 0.0, 16.0, 16.0], crop: [0.0f32, 0.0, 0.0, 0.0]
+                    opacity: 1.0, blend: "normal", effects: [], curves: []
+                },
+                ProjectClip {
+                    exr_seq: 1u32, file: 0, at: 2, duration: 1, source_in: 0, speed_num: 1, speed_den: 1
+                    rect: [0.0f32, 0.0, 8.0, 8.0], crop: [0.0f32, 0.0, 0.0, 0.0]
+                    opacity: 1.0, blend: "normal", effects: [], curves: []
+                },
+                ProjectClip {
+                    exr_seq: 1u32, file: 0, at: 3, duration: 1, source_in: 0, speed_num: 1, speed_den: 1
+                    rect: [0.0f32, 0.0, 16.0, 16.0], crop: [0.0f32, 0.0, 0.0, 0.0]
+                    opacity: 1.0, blend: "normal", effects: [], curves: []
+                },
+                ProjectClip {
+                    exr_seq: 1u32, file: 0, at: 3, duration: 1, source_in: 1, speed_num: 1, speed_den: 1
+                    rect: [0.0f32, 0.0, 16.0, 16.0], crop: [0.0f32, 0.0, 0.0, 0.0]
+                    opacity: 1.0, blend: "normal", effects: [], curves: []
+                },
+            ]
+        }
+        let _ = seq_test_render_manifest_frame(manifest, 1, true)?
+        let scaled = seq_test_render_manifest_frame(manifest, 2)?
+        assert scaled[(4 * 16 + 4) * 4 + 2] > 240u8
+        assert scaled[(12 * 16 + 12) * 4 + 3] == 0u8
+        // Slot two displaced slot one's decode. Half gray over red stays opaque.
+        let mixed = seq_test_render_manifest_frame(manifest, 3)?
+        let center: u64 = (8 * 16 + 8) * 4
+        assert mixed[center + 3] == 255u8
+        assert mixed[center + 2] > 195u8 && mixed[center + 2] < 215u8
+        assert mixed[center + 1] > 85u8 && mixed[center + 1] < 100u8
     }
 }

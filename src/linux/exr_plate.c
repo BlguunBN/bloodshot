@@ -2,11 +2,15 @@
 //   - Feeds scene-linear RGBA32F backdrops into `bs_expose` (`src/linux/negative.c`) for `.blood`
 //     films (AgX + bloom + halation + transparent Stage overlay composited in display-linear light).
 //   - Binds scene-linear associated RGBA16F plates as straight sRGB RGBA8 external images for
-//     `edit.json` (no double-gamma, no dark alpha fringes).
+//     `edit.json` (no double-gamma, no dark alpha fringes). Linux can also
+//     sample the matching image-sequence decode directly on deep layers.
 #define _GNU_SOURCE
 #include "../exr_plate_core.h"
 #include "../gpu/color_transfer_abi.h"
 #include "rows.h"
+#ifndef _WIN32
+#include "sequence_layer.h"
+#endif
 
 enum { EP_PAR_PIXELS = 16384u };
 
@@ -129,15 +133,55 @@ static void ep_bind_row(void *ctx, unsigned y) {
     }
 }
 
+#ifndef _WIN32
+typedef struct {
+    const BsHalf *src;
+    float *dst;
+    uint32_t width;
+} EpLinearJob;
+
+static void ep_linear_row(void *ctx, unsigned y) {
+    const EpLinearJob *job = ctx;
+    const size_t start = (size_t)y * job->width * 4u;
+    for (size_t i = start; i < start + job->width * 4u; ++i)
+        job->dst[i] = bs_float_from_half(job->src[i]);
+}
+
+// Another slot can bind a different picture of this same sequence before
+// drawing. In that case use the original UI upload, never the newer decode.
+bool bs_sequence_linear(BsSequenceLayer layer, float *out) {
+    bs_ep_lock();
+    BsEpSlot *s = bs_ep_get_locked(layer.handle, NULL, 0);
+    bool match = s && s->is_image && s->has_decoded && s->dec_serial == layer.serial &&
+                 s->dec_w == layer.w && s->dec_h == layer.h;
+    if (match) {
+        EpLinearJob job = {s->dec_px, out, layer.w};
+        if ((uint64_t)layer.w * layer.h >= EP_PAR_PIXELS) bs_rows(layer.h, ep_linear_row, &job);
+        else for (uint32_t y = 0; y < layer.h; ++y) ep_linear_row(&job, y);
+    }
+    bs_ep_unlock();
+    return match;
+}
+#endif
+
 uint64_t bloodshot_exr_plate_bind(
     uint64_t handle, uint64_t picture, uint64_t host, uint64_t high, uint64_t slot) {
     if ((!host && !high) || !slot || slot > 64)
         return bs_linux_error("invalid EXR plate external slot or host");
+#ifndef _WIN32
+    BsSequenceLayer layer = {0};
+    if (!high) bs_sequence_bind((uint32_t)slot, layer);
+#endif
     char err[256] = {0};
     bs_ep_lock();
     uint32_t w = 0, h = 0;
     const BsHalf *src = bs_ep_fetch_locked(handle, picture, 0, 0, &w, &h, NULL, err, sizeof err);
     if (!src) { bs_ep_unlock(); return bs_linux_error(err); }
+#ifndef _WIN32
+    BsEpSlot *s = bs_ep_get_locked(handle, NULL, 0);
+    if (!high && s && s->is_image)
+        layer = (BsSequenceLayer){host, handle, s->dec_serial, w, h};
+#endif
     uint8_t *rgba = malloc((size_t)w * (size_t)h * 4u);
     if (!rgba) { bs_ep_unlock(); return bs_linux_error("out of memory"); }
     size_t n = (size_t)w * (size_t)h;
@@ -150,5 +194,8 @@ uint64_t bloodshot_exr_plate_bind(
                        : bs_host_image(host, 0x80000000u | (uint32_t)slot, rgba, n * 4u, w, h);
     bs_video_bind_invalidate_slot(high != 0, high ? high : host, (uint32_t)slot);
     free(rgba);
+#ifndef _WIN32
+    if (ok && layer.handle) bs_sequence_bind((uint32_t)slot, layer);
+#endif
     return ok;
 }

@@ -15,6 +15,7 @@
 #include "routes.h"
 #include "compute.h"
 #include "effects.h"
+#include "sequence_layer.h"
 
 static const char shader[] = {
 #embed "shutter.wgsl.inc"
@@ -68,6 +69,7 @@ typedef struct {
   char error[BS_ERROR_CAP];
   bool armed, aborted;
   uint8_t links[UI_MAX_EXTERNAL], *snapshot;
+  BsSequenceLayer sequences[UI_MAX_EXTERNAL];
   uint64_t version;
 } Frame;
 static _Thread_local Frame stages[ChildMax+1];
@@ -297,6 +299,7 @@ uint64_t bloodshot_canvas_begin(uint64_t av, uint32_t blur, float weight,
   clear_group();
   frame.armed = frame.aborted = false;
   memset(frame.links, 0, sizeof frame.links);
+  memset(frame.sequences, 0, sizeof frame.sequences);
   gpu.routes.count = 0;
   if (av)
     return fail("use ffmpeg for Linux export");
@@ -312,6 +315,48 @@ uint64_t bloodshot_canvas_begin(uint64_t av, uint32_t blur, float weight,
   frame.params.weight = blur ? weight : 1;
   return 1;
 }
+void bs_sequence_bind(uint32_t slot, BsSequenceLayer layer) {
+  if (frame.deep && slot && slot <= UI_MAX_EXTERNAL)
+    frame.sequences[slot - 1] = layer;
+}
+
+// Only replace the source of a lone full-frame image. The UI still supplies
+// the encoder; the existing filtered layer path samples associated floats.
+static bool sequence_layer(const ImageInst *image, const QuadInst *quads, uint64_t nq,
+                           uint64_t marker) {
+  if (!frame.deep || !frame.armed || !(frame.params.flags & BS_CANVAS_LAYER) ||
+      frame.scale != 1 || frame.count || frame.stamps || frame.params.layer[BS_LAYER_BLUR] ||
+      geometry.count || !image || image->flags || (nq && !quads)) return true;
+  uint32_t slot = image->image ^ UI_IMAGE_EXTERNAL;
+  if (!slot || slot > UI_MAX_EXTERNAL || marker != ((1ull << 32) | slot)) return true;
+  BsSequenceLayer layer = frame.sequences[slot - 1];
+  if (!layer.handle || layer.host != frame.host || layer.w != frame.w || layer.h != frame.h)
+    return true;
+  const float full[4] = {0, 0, frame.w, frame.h}, uv[4] = {0, 0, 1, 1}, none[4] = {0};
+  if (memcmp(&image->rect, full, sizeof full) || memcmp(&image->uv, uv, sizeof uv) ||
+      (memcmp(&image->clip, none, sizeof none) && memcmp(&image->clip, full, sizeof full)))
+    return true;
+  for (unsigned i = 0; i < 4; ++i)
+    if (image->tint[i] != 1) return true;
+  for (uint64_t i = 0; i < nq; ++i) {
+    const QuadInst *q = &quads[i];
+    if (q->kind || q->flags || q->rect[2] || q->rect[3] || q->shadow[3] || q->second_ink[3])
+      return true;
+    for (unsigned j = 0; j < 4; ++j)
+      if (q->fill[j]) return true;
+  }
+  // The base pass has already prepared the canvas and validated its size.
+  float *linear = prefilter_buf(&prefilter_scratch.linear, &prefilter_scratch.linear_cap,
+                                16ull * frame.w * frame.h);
+  if (!linear) return fail("cannot allocate linear image sequence layer");
+  if (!bs_sequence_linear(layer, linear)) return true;
+  WGPUQueue queue = wgpuDeviceGetQueue(gpu.device);
+  if (!queue) return fail("cannot acquire image sequence queue");
+  bool ok = upload_filtered(queue, linear, NULL, 0, &frame.inputs);
+  wgpuQueueRelease(queue);
+  return ok;
+}
+
 uint64_t bloodshot_canvas_try_batch(const void *quads, uint64_t nq,
                                        const void *tris, uint64_t nt,
                                        const void *images, uint64_t nm,
@@ -335,10 +380,8 @@ uint64_t bloodshot_canvas_try_batch(const void *quads, uint64_t nq,
   }
   if (nm && !draw_child(images, nm)) frame.aborted = true;
   (void)tris;
-  (void)nt;
-  (void)other;
-  (void)picture;
-  (void)nk;
+  if (nm == 1 && !nt && !other && nk == 3 && picture && !picture[0] && !picture[1] &&
+      !sequence_layer(images, quads, nq, picture[2])) frame.aborted = true;
   return 0;
 }
 
