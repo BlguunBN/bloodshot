@@ -193,6 +193,7 @@ priv fn cli_1122_collect_png_chunks(
     if n < PNG_MIN_BYTES { return (false, .None) }
     let pos: u64 = 8u64; let first = true; let saw_idat = false
     let trns: Option<(u16, u16, u16)> = .None
+    let exif_size: Option<u64> = .None
     while pos < n {
         if n - pos < 12u64 { return (false, .None) }
         let clen = read_png_be32(bytes, pos).to_u64()
@@ -220,8 +221,15 @@ priv fn cli_1122_collect_png_chunks(
             saw_idat = true
             if clen > 0u64 { idat.push_bytes(bytes[data_at..crc_at]) }
         } else if chunk_tag_is(bytes, tag_at, 'I', 'E', 'N', 'D') {
+            // Linux and Windows ignore eXIf above 65535 bytes. A flip or 180-degree
+            // turn would silently combine RGB and alpha from different pixels.
+            if display.convert && display.orientation != 1 && exif_size is .Some(size) && size > 65535u64 {
+                fail err(ErrorKind.Io, "image: cannot color-convert oriented PNG with eXIf over 65535 bytes in '$path'")
+            }
             return (clen == 0u64 && saw_idat && crc_at + 4u64 == n, trns)
         } else if edepth == 8u8 && chunk_tag_is(bytes, tag_at, 'e', 'X', 'I', 'f') {
+            if exif_size.is_some() { fail err(ErrorKind.Io, "image: multiple PNG EXIF chunks in '$path'") }
+            exif_size = .Some(clen)
             display.orientation = try { proj_exif_orientation(bytes[data_at..crc_at], path)? } catch {
                 ProjError { message, .. } => fail err(ErrorKind.Io, "image: $message in '$path'")
             }

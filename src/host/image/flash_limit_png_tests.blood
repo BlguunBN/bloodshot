@@ -152,6 +152,10 @@ test "image.flash_limit: preserves 8-bit RGB (color type 2) and RGBA (color type
 }
 
 priv fn oriented_strip(red: u8, orientation: u8) -> Vec<u8> {
+    strip_with_exif(red, orientation, 0u64)
+}
+
+priv fn strip_with_exif(red: u8, orientation: u8, padding: u64) -> Vec<u8> {
     let png = bloodshot.measure.encode_png_rgba(1u32, 3u32, [
         11u8, 70u8, 140u8, 0u8, 0u8, 0u8, 255u8, 255u8, red, 0u8, 0u8, 255u8,
     ])
@@ -159,11 +163,13 @@ priv fn oriented_strip(red: u8, orientation: u8) -> Vec<u8> {
     let bytes: Vec<u8> = []
     bytes.push_bytes(png.view_of()[0..end])
     // Big-endian TIFF, one IFD0 SHORT: Orientation.
-    append_png_chunk(mut bytes, [101u8, 88u8, 73u8, 102u8], [
+    let tiff: Vec<u8> = [
         77u8, 77u8, 0u8, 42u8, 0u8, 0u8, 0u8, 8u8, 0u8, 1u8,
         1u8, 18u8, 0u8, 3u8, 0u8, 0u8, 0u8, 1u8, 0u8, orientation, 0u8, 0u8,
         0u8, 0u8, 0u8, 0u8,
-    ])
+    ]
+    for _ in 0..padding { tiff.push(0u8) }
+    append_png_chunk(mut bytes, [101u8, 88u8, 73u8, 102u8], tiff.view_of())
     bytes.push_bytes(png.view_of()[end..png.len()])
     bytes
 }
@@ -255,6 +261,36 @@ test "image.flash_limit: linear gAMA RGBA8 enters the limiter in display sRGB" {
         if std.os.target_os() == 0u8 {
             assert (data[8].to_i32() - reference[8].to_i32()).abs() <= 3
         }
+    }
+}
+
+test "image.flash_limit: oversized EXIF 3 works alone but cannot align native color; reject duplicate EXIF" {
+    provide { std.sys.SystemFs, Host } {
+        let (pid, nonce) = std.sys.Fs.temp_seed("flash-exif")
+        let root = "target/flash-exif-${pid}-${nonce}"
+        std.sys.Fs.make_dir_all(root)?
+        defer { std.sys.Fs.remove_tree(root) ?? () }
+        let png = strip_with_exif(255u8, 3u8, 65536u64 - 26u64)
+        let path = "$root/oriented.png"
+        std.sys.Fs.write(path, png)?
+        let .Rgba8 { data } = load_flash_limit_frame(path)?.pixels else { assert false; return }
+        assert std.enc.hex_str(data.view_of()) == "ff0000ff0000ffff0b468c00"
+        let tagged = splice_png_chunk_after_ihdr(png.view_of(), [103u8, 65u8, 77u8, 65u8], [0u8, 1u8, 134u8, 160u8])
+        std.sys.Fs.write(path, tagged)?
+        let rejected = try {
+            let _ = load_flash_limit_frame(path)?
+            false
+        } catch { Error { detail, .. } => detail.contains("eXIf over 65535 bytes") }
+        assert rejected
+        // The original eXIf immediately precedes the 12-byte IEND.
+        let start = png.len() - 12u64 - 4u64 - 65536u64
+        let duplicate = splice_png_chunk_after_ihdr(png.view_of(), [101u8, 88u8, 73u8, 102u8], png.view_of()[start..(start + 26u64)])
+        std.sys.Fs.write(path, duplicate)?
+        let ambiguous = try {
+            let _ = load_flash_limit_frame(path)?
+            false
+        } catch { Error { detail, .. } => detail.contains("multiple PNG EXIF chunks") }
+        assert ambiguous
     }
 }
 
