@@ -2,6 +2,64 @@
 /// weighting it, directly in the primitive's original vertex order.
 namespace bloodshot
 
+@derive(Copy)
+priv struct GlbPose { mesh: u64, node: Option<u64> = .None }
+
+priv fn default_poses(doc: GlbRoot) -> Vec<GlbPose> {
+    let poses: Vec<GlbPose> = []
+    for mesh in 0..doc.meshes.len() { poses.push(GlbPose { mesh }) }
+    poses
+}
+
+@derive(Eq, Hash)
+priv struct GlbPoseKey { mesh: u64, weights: Vec<u32> }
+
+// Canonicalize signed zero and the implicit all-zero vector. Validate
+// explicit lengths before lookup so an invalid all-zero override cannot hide.
+priv fn pose_key(mesh: u64, weights: [f32]) -> GlbPoseKey {
+    let n = weights.len
+    while n > 0 && weights[n-1] == 0.0 { n -= 1 }
+    let bits: Vec<u32> = []
+    for w in weights[0..n] { bits.push(if w == 0.0 { 0u32 } else { w.to_bits() }) }
+    GlbPoseKey { mesh, weights: move bits }
+}
+
+// Keep one slot per source mesh (including unplaced meshes for validation).
+// The first placement selects its pose; only distinct poses need more slots.
+// Hash each explicit vector once and reuse a slot for inherited weights.
+priv fn scene_poses(doc: GlbRoot, placed: [GlbPlace]) -> (Vec<GlbPose>, Vec<u64>) fails { Error } {
+    let poses = default_poses(doc)
+    let slots: Vec<u64> = []
+    let used: Set<u64> = Set.new()
+    let inherited: Map<u64,u64> = Map.new()
+    let known: Map<GlbPoseKey,u64> = Map.new()
+    for draw in placed {
+        let mesh = draw.index
+        let explicit = doc.nodes[draw.node].weights.view_of()
+        if explicit.len == 0 {
+            if inherited.get_cloned(mesh) is .Some(slot) {
+                slots.push(slot)
+                continue
+            }
+        } else if doc.meshes[mesh].primitives.len() == 0 ||
+            explicit.len != doc.meshes[mesh].primitives[0].targets.len() {
+            fail err(ErrorKind.Io,"glTF: inconsistent morph target or weight count")
+        }
+        let weights = if explicit.len == 0 { doc.meshes[mesh].weights.view_of() } else { explicit }
+        let key = pose_key(mesh,weights)
+        let slot = if known.get_cloned(key) is .Some(id) { id } else {
+            let pose = GlbPose { mesh, node: if explicit.len == 0 { .None } else { .Some(draw.node) } }
+            let id = if used.insert(mesh) { mesh } else { poses.len() }
+            if id == poses.len() { poses.push(pose) } else { poses[id] = pose }
+            known.insert(key,id)
+            id
+        }
+        if explicit.len == 0 { inherited.insert(mesh,slot) }
+        slots.push(slot)
+    }
+    (poses,slots)
+}
+
 @derive(Copy, std.Json)
 priv struct GlbTarget {
     POSITION: Option<u64>, NORMAL: Option<u64>, TANGENT: Option<u64>
@@ -85,8 +143,9 @@ priv fn apply_morphs(doc: GlbRoot, bin: [u8], files: [GltfFile], bufs: GltfBuffe
     for i in 0..prim.targets.len() {
         let t = prim.targets[i]
         let weight = if weights.len == 0 { 0.0f32 } else { weights[i] }
-        if t.TANGENT.is_some() || (t.POSITION is .None && t.NORMAL is .None) {
-            fail err(ErrorKind.Io,"glTF: only POSITION and NORMAL morph targets supported")
+        // The base importer ignores TANGENT; its deltas likewise have no effect.
+        if t.TANGENT is .None && t.POSITION is .None && t.NORMAL is .None {
+            fail err(ErrorKind.Io,"glTF: unsupported morph target")
         }
         if t.POSITION is .Some(id) { blend_target(doc,bin,files,bufs,id,weight,mut mesh.positions)? }
         if t.NORMAL is .Some(id) {

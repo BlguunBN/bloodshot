@@ -2,7 +2,8 @@
 /// scene (`glb_scene`); `gltf_scene` and `gltf_scene_files` place `.gltf` JSON
 /// with caller-supplied buffers/images or inline `data:` URIs.
 /// Dense TRIANGLES with dense or sparse POSITION/NORMAL morphs baked at
-/// rest (node weights override mesh weights), PBR and TEXCOORD_0 textures.
+/// rest only (node weights override mesh weights), PBR and TEXCOORD_0 textures.
+/// Animation is not sampled. TANGENT and its morph deltas are ignored.
 /// Within one document matching attribute and index streams share a MeshId.
 /// Each primitive keeps its own material, plus its source material index and name.
 /// No file or network access.
@@ -290,7 +291,7 @@ priv fn glb_document(data: [u8]) -> (GlbRoot, u64) fails { Error } {
 
 // Stage the entire primitive bank. A bad final part leaves the caller unchanged.
 priv fn glb_parts(mut g: Geometry3D, doc: GlbRoot, bin: [u8], files: [GltfFile], bufs: GltfBuffers,
-                  overrides: [GlbPlace]) -> Vec<GlbPart3D> fails { Error } {
+                  poses: [GlbPose]) -> Vec<GlbPart3D> fails { Error } {
     if g.vertices.len()%8 != 0 || g.spans.len()%4 != 0 || g.spans.len() > MESH_BANK_MAX {
         fail err(ErrorKind.Io,"glTF: geometry exceeds Scene3D bank limits")
     }
@@ -299,14 +300,14 @@ priv fn glb_parts(mut g: Geometry3D, doc: GlbRoot, bin: [u8], files: [GltfFile],
     let geometry: Map<GlbStreams, u32> = Map.new()
     let parts: Vec<GlbPart3D> = []
     let remaining = 16_777_216u64
-    for slot in 0..(doc.meshes.len()+overrides.len) {
-        let original = slot < doc.meshes.len()
-        let i = if original { slot } else { overrides[slot-doc.meshes.len()].index }
-        let weights = if original { doc.meshes[i].weights.view_of() }
-            else { doc.nodes[overrides[slot-doc.meshes.len()].node].weights.view_of() }
+    for pose in poses {
+        let i = pose.mesh
+        let weights = if pose.node is .Some(node) { doc.nodes[node].weights.view_of() }
+            else { doc.meshes[i].weights.view_of() }
         for prim in doc.meshes[i].primitives {
             if prim.mode != 4 { fail err(ErrorKind.Io,"glTF: TRIANGLES required") }
             if prim.targets.len() != doc.meshes[i].primitives[0].targets.len() ||
+                (doc.meshes[i].weights.len() != 0 && doc.meshes[i].weights.len() != prim.targets.len()) ||
                 (weights.len != 0 && weights.len != prim.targets.len()) {
                 fail err(ErrorKind.Io,"glTF: inconsistent morph target or weight count")
             }
@@ -445,8 +446,8 @@ pub fn Geometry3D.glb(mut g: Geometry3D, data: [u8]) -> Vec<GlbPart3D> fails { E
     let (doc,has_bin,start,bin_len) = parse_glb_document(data)?
     let empty_files: [GltfFile; 0] = []
     let bufs = gltfuri_resolve_buffers(doc,has_bin,bin_len,empty_files)?
-    let overrides: [GlbPlace; 0] = []
-    glb_parts(mut g,doc,data[start..start+bin_len],empty_files,bufs,overrides)?
+    let poses = default_poses(doc)
+    glb_parts(mut g,doc,data[start..start+bin_len],empty_files,bufs,poses.view_of())?
 }
 
 /// Place the GLB default scene (first if unspecified), composing transforms
@@ -479,24 +480,15 @@ pub fn Geometry3D.gltf_scene(mut g: Geometry3D, json: [u8], uri: str, bin: [u8])
 
 priv fn gltf_draws(mut g: Geometry3D, doc: GlbRoot, bin: [u8], files: [GltfFile], bufs: GltfBuffers) -> Vec<GlbInstance3D> fails { Error } {
     let placed = glb_placements(doc)?
+    let (poses,slots) = scene_poses(doc,placed.view_of())?
     let first: Vec<u64> = [0u64]
-    for mesh in doc.meshes { first.push(first[first.len()-1]+mesh.primitives.len()) }
-    // Append node-specific poses to the same atomic staging transaction.
-    let overrides: Vec<GlbPlace> = []
-    for draw in placed {
-        if doc.nodes[draw.node].weights.len() > 0 { overrides.push(draw) }
-    }
-    let parts = glb_parts(mut g,doc,bin,files,bufs,overrides.view_of())?
-    let next = first[doc.meshes.len()]
+    for pose in poses { first.push(first[first.len()-1]+doc.meshes[pose.mesh].primitives.len()) }
+    let parts = glb_parts(mut g,doc,bin,files,bufs,poses.view_of())?
     let result: Vec<GlbInstance3D> = []
-    for draw in placed {
-        let count = doc.meshes[draw.index].primitives.len()
-        let offset = first[draw.index]
-        if doc.nodes[draw.node].weights.len() > 0 {
-            offset = next
-            next += count
-        }
-        for k in offset..(offset+count) {
+    for j in 0..placed.len() {
+        let draw = placed[j]
+        let offset = first[slots[j]]
+        for k in offset..first[slots[j]+1] {
             result.push(GlbInstance3D {
                 node: draw.node, name: doc.nodes[draw.node].name.clone()
                 primitive: k-offset, world: draw.world, part: parts[k].clone()
