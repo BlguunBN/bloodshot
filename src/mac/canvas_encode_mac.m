@@ -164,7 +164,8 @@ bool bs_cv_encode_tails(id<MTLCommandBuffer> cb, id<MTLTexture> base, id<MTLText
     const bool mixed = g_cv.hdr_grade.seen && g_cv.flat_grade.seen;
     if (mixed) {
         if (!bs_film_mixed(&g_cv, cb, cur ?: g_cv.frame.srgb, !cur, bs_cv_err, sizeof(bs_cv_err))) return false;
-        cur = nil; // resolved directly to frame; the usual encoder transfer follows
+        in_av = g_cv.av.output == BS_OUT_RGB48;
+        cur = nil; // other targets transfer from frame as usual
     } else if (g_cv.linear) {
         id<MTLTexture> plate = g_cv.exposure.plate.tex;
         id<MTLTexture> ink = cur ? cur : g_cv.frame.srgb;

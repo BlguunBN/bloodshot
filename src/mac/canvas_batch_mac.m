@@ -86,6 +86,8 @@ bool bs_cv_submit_locked(void) {
 
 // An abandoned exposure may have submitted work before a later arm failed.
 void bs_cv_discard_locked(void) {
+    // A failed or abandoned shutter never reaches the last tap's phase reset.
+    if (g_cv.blur_on && !g_cv.deep) bs_blur_end_phase();
     bs_cv_take_batch_locked();
     (void)cv_wait_cb(g_replay.inflight);
     g_replay.inflight = nil;

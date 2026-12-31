@@ -318,7 +318,10 @@ bool bs_film_mixed(BsCanvas *cv, id<MTLCommandBuffer> cb, id<MTLTexture> src, bo
         !film_sum(cb, ink, cv->film_layer, 1 / hdr->weight, true, err, cap) ||
         !bs_cinema_encode_tex(cb, cv->film, cv->film_layer, ink, w, h, hdr->params, hdr->seed, hdr->separated, NULL, err, cap) ||
         !film_sum(cb, ink, cv->flat_sum, hdr->weight, false, err, cap)) return false;
-    if (cv->deep) return film_output(cv, cb, cv->flat_sum, err, cap);
+    // A shallow RGB48 target normally defers grading until capture. Both sides
+    // are already graded here, so write Rec.709 directly before any BGRA8 rounding.
+    if (cv->av.signal) cv->av.output = BS_OUT_RGB48;
+    if (cv->deep || cv->av.signal) return film_output(cv, cb, cv->flat_sum, err, cap);
     const uint32_t premultiplied = cv != &bs_cv_canvases[0];
     return film_pass(cb, FILM_BGRA, cv->flat_sum, cv->frame.unorm, nil, &premultiplied, sizeof(premultiplied), w, h, err, cap);
 }
