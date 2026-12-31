@@ -112,9 +112,14 @@ resizing. Thin details can fall between samples; crop to the region of interest.
 Still images must match in size after cropping and use the tile decoder (including
 `--raw-rgb`, exposure and transfer). Video uses streamed FFmpeg RGB before
 exposure, with a second pass for selected tiles. Limit: 100,000 images or video
-packets. `--max-frames` (1–4096, default 16) spaces picks evenly across detected
-states, including both endpoints when possible; one picks the first. `--ref`
-is extra. The 16384 px sheet limits still apply.
+packets. `--max-frames` (1–4096, default 16) keeps every state when it fits.
+When capped, first appearances take priority: A → B → A with two slots shows
+A and B. The sampler spaces picks evenly across first appearances, then uses
+spare slots for evenly spaced returns. One slot takes the first frame. Tiles
+stay chronological. Repeat matching uses a 64-bit fingerprint of the sampled
+grid with RGB channels grouped in steps of eight, so noise crossing a bin
+boundary can count as distinct. This only affects budgeting. `--ref` is extra.
+The 16384 px sheet limits still apply.
 
 Adaptive `--json` adds `selected_frames` (zero-based source indices),
 `omitted_count` and chronological `states`, including omitted ones. Each has

@@ -12,6 +12,7 @@ priv struct SheetChanges {
 priv struct SheetState {
     frame: u64
     score: f64
+    fingerprint: u64
 }
 
 priv struct SheetScan {
@@ -35,10 +36,20 @@ priv fn sheet_change_score(a: [u8], b: [u8]) -> f64 {
     changed.to_f64() / pixels.to_f64()
 }
 
+/// FNV-1a over the ordered grid. Eight-level bins suppress small decoder
+/// differences while keeping the 12-level detection step distinguishable.
+priv fn sheet_fingerprint(rgb: [u8]) -> u64 {
+    let hash = 14695981039346656037u64
+    for i in 0..rgb.len {
+        hash = (hash ^ (rgb[i].to_u64() / 8)).wrapping_mul(1099511628211u64)
+    }
+    hash
+}
+
 priv fn sheet_consider(mut scan: SheetScan, frame: u64, rgb: [u8], threshold: f64) {
     let score = if frame == 0 { 0.0 } else { sheet_change_score(scan.anchor.view_of(), rgb) }
     if frame > 0 && score < threshold { return }
-    scan.states.push(SheetState { frame, score })
+    scan.states.push(SheetState { frame, score, fingerprint: sheet_fingerprint(rgb) })
     scan.anchor.clear()
     scan.anchor.push_bytes(rgb)
 }
@@ -152,9 +163,30 @@ priv fn sheet_video_changes(video: str, dir: str, layout: SheetLayout, changes: 
     sheet_extract_video_indices(video, dir, want.view_of(), fps, color, tick, .Some(move pts))?
 }
 
+/// Keep the full chronology when it fits. Otherwise allocate slots to
+/// first appearances before returns, sampling evenly within each group.
+priv fn sheet_state_indices(states: [SheetState], cap: u64) -> Vec<u64> fails { Error } {
+    if states.len <= cap { return sheet_pick_indices(states.len, .All)? }
+    let seen: std.Set<u64> = std.Set.new()
+    let first: Vec<u64> = []
+    let returns: Vec<u64> = []
+    for i in 0..states.len {
+        if seen.insert(states[i].fingerprint) { first.push(i) } else { returns.push(i) }
+    }
+    let picks: Vec<u64> = []
+    let unique = sheet_pick_indices(first.len(), .Count { count: cap })?
+    for i in unique { picks.push(first[i]) }
+    if picks.len() < cap {
+        let extra = sheet_pick_indices(returns.len(), .Count { count: cap - picks.len() })?
+        for i in extra { picks.push(returns[i]) }
+        picks.sort()
+    }
+    picks
+}
+
 priv fn sheet_choose_states(states: [SheetState], total: u64, changes: SheetChanges, fmt: CliOutFmt,
     pts: [i64], tick: Option<Rational>, mut report: str) -> Vec<u64> fails { Error } {
-    let picks = sheet_pick_indices(states.len, .Count { count: changes.cap })?
+    let picks = sheet_state_indices(states, changes.cap)?
     let want: Vec<u64> = []
     for i in 0..picks.len() { want.push(states[picks[i]].frame) }
     if fmt is .Text { return want }

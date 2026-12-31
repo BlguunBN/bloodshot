@@ -14,6 +14,24 @@ test "sheet.changes: gradual localized reveal crosses the anchor threshold durin
     assert scan.states.len() == 4
     assert scan.states[1].frame == 205 && scan.states[1].score == 0.005
     assert scan.states[2].frame == 210 && scan.states[3].frame == 220
+    assert sheet_state_indices(scan.states.view_of(), 2)? == [0u64, 2u64]
+}
+
+test "sheet.changes: capped repeats prioritize first appearances in chronological order" {
+    let scan = SheetScan { states: [], anchor: std.bytes.Bytes.new() }
+    let colors: [u8; 9] = [0, 80, 1, 81, 160, 0, 80, 160, 0]
+    for i in 0..colors.len() {
+        sheet_consider(mut scan, i, [colors[i], 0u8, 0u8], 0.01)
+    }
+    let states = scan.states.view_of()
+    assert states.len == 9
+    assert sheet_state_indices(states[0..3], 2)? == [0u64, 1u64]
+    assert sheet_state_indices(states, 1)? == [0u64]
+    assert sheet_state_indices(states, 2)? == [0u64, 4u64]
+    assert sheet_state_indices(states, 3)? == [0u64, 1u64, 4u64]
+    assert sheet_state_indices(states, 4)? == [0u64, 1u64, 2u64, 4u64]
+    assert sheet_state_indices(states, 5)? == [0u64, 1u64, 2u64, 4u64, 8u64]
+    assert sheet_state_indices(states, 9)?.len() == 9
 }
 
 test "sheet.changes: directory and VFR clip preserve holds, cap omissions and source labels" {
@@ -37,10 +55,11 @@ test "sheet.changes: directory and VFR clip preserve holds, cap omissions and so
             "--max-frames", "2", "--raw-rgb", "--ref", "$dir/t0.png", "--out", out.clone(), "--json"]) == 0u8
         let json = std.sys.Stdio.Capture.stdout_text() ?? ""
         assert std.json.decode<std.json.Value>(json)? is .Object { .. }
-        assert json.contains("\"labels\":[\"REF t0.png\",\"f0 t0.png\",\"f4 t4.png\"]")
-        assert json.contains("\"selected_frames\":[0,4],\"omitted_count\":1")
+        assert json.contains("\"labels\":[\"REF t0.png\",\"f0 t0.png\",\"f2 t2.png\"]")
+        assert json.contains("\"selected_frames\":[0,2],\"omitted_count\":1")
         assert json.contains("\"frame\":2,\"time_ns\":null,\"end_frame_exclusive\":4")
-        assert json.contains("\"selected\":false")
+        assert json.contains("\"frame\":4,\"time_ns\":null,\"end_frame_exclusive\":6")
+        assert json.contains("\"selected\":false}]")
         let mov = "$root/test.mov"
         sheet_run_ffmpeg(["-nostdin", "-y", "-loglevel", "error", "-framerate", "10",
             "-i", "$dir/t%d.png", "-vf", "setpts=PTS+10+gte(N\\,2)*3", "-fps_mode", "passthrough",
@@ -54,6 +73,13 @@ test "sheet.changes: directory and VFR clip preserve holds, cap omissions and so
         assert video.contains("f2 1.50s")
         let sheet = load_rgb_image(out)?
         assert sheet.width == 300u32 && sheet.rgb[(13 * 300 + 100) * 3] == 255u8
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_sheet_args(["--in", mov.clone(), "--changes", "--max-frames", "2",
+            "--out", out.clone(), "--json"]) == 0u8
+        let capped = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert capped.contains("\"selected_frames\":[0,2],\"omitted_count\":1")
+        assert capped.contains("\"frame\":4,\"time_ns\":700000000,\"end_frame_exclusive\":6")
+        assert capped.contains("\"selected\":false}]")
         std.sys.Stdio.Capture.clear_stdout()
         assert run_sheet_args(["--in", mov, "--dedupe", "--crop", "0,10,100,90",
             "--out", out, "--json"]) == 0u8
