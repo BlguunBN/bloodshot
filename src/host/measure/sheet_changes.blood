@@ -57,7 +57,7 @@ priv fn sheet_consider(mut scan: SheetScan, frame: u64, rgb: [u8], threshold: f6
 priv const SHEET_SCAN_LIMIT: u64 = 100_000
 priv const SHEET_GRID: u64 = 256
 
-priv fn sheet_image_changes(paths: [str], opts: SheetOpts, changes: SheetChanges, mut report: str) -> Vec<u64>
+priv fn sheet_image_changes(paths: [str], opts: SheetOptions, changes: SheetChanges, mut report: str) -> Vec<u64>
     needs { std.sys.Fs, std.sys.Env, Host } fails { Error } {
     if paths.len > SHEET_SCAN_LIMIT { fail err(ErrorKind.Cli, "change scan exceeds $SHEET_SCAN_LIMIT images") }
     let scan = SheetScan { states: [], anchor: std.bytes.Bytes.new() }

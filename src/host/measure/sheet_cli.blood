@@ -26,7 +26,7 @@ priv struct SheetItem {
 }
 
 /// Parsed `sheet` options.
-priv struct SheetOpts {
+priv struct SheetOptions {
     cols: u32
     tile_w: u32
     crop: Option<ImgRect>
@@ -415,7 +415,7 @@ priv fn sheet_truncate_label(text: str, max_chars: u64) -> str {
     out
 }
 
-priv fn sheet_load_tile(opts: SheetOpts, path: str) -> bloodshot.measure.RgbImage
+priv fn sheet_load_tile(opts: SheetOptions, path: str) -> bloodshot.measure.RgbImage
     needs { std.sys.Fs, std.sys.Env, Host } fails { Error } {
     let raw = img_load_display(path, opts.ev, opts.transfer, opts.raw_rgb)?
     if raw.width == 0u32 || raw.height == 0u32 { fail err(ErrorKind.Io, "sheet: empty image '$path'") }
@@ -426,7 +426,7 @@ priv fn sheet_load_tile(opts: SheetOpts, path: str) -> bloodshot.measure.RgbImag
     raw
 }
 
-priv fn sheet_build_and_save(opts: SheetOpts, items: Vec<SheetItem>, report: str)
+priv fn sheet_build_and_save(opts: SheetOptions, items: Vec<SheetItem>, report: str)
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Host } fails { Error } {
     if items.len() == 0 { fail err(ErrorKind.Cli, "sheet: no frames selected") }
     let first = sheet_load_tile(opts, items[0].path)?
@@ -598,7 +598,7 @@ priv fn sheet_run_cmd(args: Vec<str>, start: u64) -> u8
     }
     let changes = SheetChanges { threshold: threshold ?? 0.01, cap: cap ?? 16 }
     let report: str = ""
-    let opts = SheetOpts {
+    let opts = SheetOptions {
         cols, tile_w, crop, gap, labels, ref_path: ref_path.clone(), ev, transfer, raw_rgb,
         out_path: out_path.clone(), fmt,
     }
