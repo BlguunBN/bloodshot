@@ -41,7 +41,16 @@ pub fn CaptureShell.close(mut sh: CaptureShell) needs { ui.WindowHost, Host } {
         Host.canvas_4x_close(sh.target_4x)
         sh.target_4x = 0
     }
-    sh.window.close()
+    CaptureShell.close_window(mut sh.window)
+}
+
+/// Also use this for bare windows passed directly to Host.canvas_arm_base.
+/// Linux post-passes retain the window's device until the capture ends.
+pub fn CaptureShell.close_window(mut window: ui.Window) needs { ui.WindowHost, Host } {
+    if std.os.target() is .Linux {
+        let _ = Host.canvas_release_window(window.host_handle())
+    }
+    window.close()
 }
 
 /// At 4x the window is only a text measurement host: give it a tiny unused framebuffer.
