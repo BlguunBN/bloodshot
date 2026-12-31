@@ -1,6 +1,6 @@
 // Builds the standalone Bloodshot CLI from source.
 //
-// Uses the pinned official Blood 0.0.23 compiler and std-store from
+// Uses the pinned official Blood 0.0.28 compiler and std-store from
 // anomalyco/blood GitHub Releases plus the matching pkg/ source snapshot.
 const version = thorn.version ?? "0.1.0"
 const mac = thorn.platform === "darwin-arm64"
@@ -8,12 +8,12 @@ if (!mac && thorn.platform !== "linux-amd64") throw new Error("bloodshot support
 
 const sysrootRelease = "https://github.com/anomalyco/bloodshot/releases/download/toolchain-0.0.16-6c2d55e2c"
 const sourceRelease = `https://github.com/anomalyco/bloodshot/releases/download/v${version}`
-const bloodVer = "0.0.23"
-const bloodSha = "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+const bloodVer = "0.0.28"
+const bloodSha = "c3b7430d145ebedb7248e0b92a86780d14c8c211"
 const toolchainUrl = `https://github.com/anomalyco/blood/releases/download/v${bloodVer}/blood-${bloodVer}-${mac ? "macos-arm64" : "linux-x86_64"}.tar.gz`
 const toolchainSha = mac
-  ? "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
-  : "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+  ? "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
+  : "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
 
 const toolchain = thorn.build({
   name: "bloodshot-toolchain",
@@ -32,13 +32,13 @@ const bloodPkg = thorn.build({
   version: bloodVer,
   source: {
     url: `https://github.com/anomalyco/blood/archive/${bloodSha}.tar.gz`,
-    sha256: "c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9",
+    sha256: "b5b87eea7f4be87bf54194b66977b2acbd07c45679f7fc3d77572fec9adc9804",
     strip: 1,
   },
   script: String.raw`
     set -e
     mkdir -p "$out/pkg"
-    for d in abi ui audio color timeline noise math materials motion; do
+    for d in abi gpu ui audio color timeline noise math materials motion; do
       cp -a "pkg/$d" "$out/pkg/$d"
     done
     find "$out/pkg" -type d -name tests -prune -exec rm -rf {} +
