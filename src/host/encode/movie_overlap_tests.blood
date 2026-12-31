@@ -12,7 +12,7 @@ test "movie.overlap: concat rounds cumulative microseconds once and rejects one 
     let staged = staged_movie_drop(drop, offset, tb)?
     let packet = MoviePacket { pts: 222, dts: 222, duration: 1024, size: 42, key: true, discard: false }
     verify_movie_overlap_drops([staged], [packet], tb)?
-    for pts in [221, 223] {
+    for pts in [221i64, 223] {
         let wrong = MoviePacket { pts: pts, dts: pts, ..packet }
         let code = try {
             verify_movie_overlap_drops([staged], [wrong], tb)?
