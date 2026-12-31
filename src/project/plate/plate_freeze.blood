@@ -66,9 +66,14 @@ priv fn plan_freeze(doc: PJson, media: [ProjMediaMetadata], live: [ProjBiFreezeR
     plan
 }
 
+@derive(Copy)
+priv struct FreezeOptions {
+    priv allow_dirty: bool = false
+    priv used_only: bool = false
+}
+
 /// Seal live type:stream_plate sources into portable plate.take/1 bundles from the persistent cache.
-priv fn proj_bi_freeze(doc: PJson, media: [ProjMediaMetadata], out_dir: str, only: [str], allow_dirty: bool,
-    used_only: bool) -> PJson
+priv fn proj_bi_freeze(doc: PJson, media: [ProjMediaMetadata], out_dir: str, only: [str], options: FreezeOptions) -> PJson
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Host } fails { ProjError } {
     let order: Vec<u64> = []
     for i in 0..media.len() { order.push(i) }
@@ -96,7 +101,7 @@ priv fn proj_bi_freeze(doc: PJson, media: [ProjMediaMetadata], out_dir: str, onl
     } else {
         for li in 0..live.len() { selected.push(li) }
     }
-    let plan = plan_freeze(doc, media, live.view_of(), selected.view_of(), used_only)?
+    let plan = plan_freeze(doc, media, live.view_of(), selected.view_of(), options.used_only)?
     let root = proj_sv_abs(out_dir)
     if proj_sv_stat_follow(root) is .Some(rst) {
         proj_require(rst.kind is std.sys.FileKind.Dir, "out",
@@ -120,14 +125,14 @@ priv fn proj_bi_freeze(doc: PJson, media: [ProjMediaMetadata], out_dir: str, onl
         let meta = pjson_get(source, "stream_plate") ?? PJson.Null
         let session = pjson_get_str(meta, "session") ?? ""
         let r = pjson_get(meta, "render") ?? PJson.Null
-        let full: Vec<i64> = if used_only { [] } else { full_freeze_frames(source, name)? }
-        let frame_list = if used_only { plan[si].view_of() } else { full.view_of() }
+        let full: Vec<i64> = if options.used_only { [] } else { full_freeze_frames(source, name)? }
+        let frame_list = if options.used_only { plan[si].view_of() } else { full.view_of() }
         if frame_list.len() == 0u64 { continue }
         let info = proj_bi_wire_session_info(session, true, proj_bi_render_camera(r), 30.0)?
         let (pid0, gen_before) = proj_bi_check_info(info, pjson_clone(meta), session)?
         let _ = pid0
         let dirty = pjson_truthy(pjson_get(info, "dirty") ?? PJson.Bool(false))
-        proj_require(allow_dirty || !dirty, "media.$name",
+        proj_require(options.allow_dirty || !dirty, "media.$name",
             "stream-plate session ${proj_bw_repr_str(session)} has unsaved edits; save it or pass --allow-dirty")?
         let frames_copy: Vec<i64> = []
         for fi in 0..frame_list.len() { frames_copy.push(frame_list[fi]) }
@@ -326,8 +331,7 @@ priv fn proj_dispatch_freeze(args: [str]) -> str
     let pos: Vec<str> = []
     let out_arg: Option<str> = .None
     let media_arg: Option<Vec<str>> = .None
-    let allow_dirty = false
-    let used_only = false
+    let options = FreezeOptions {}
     let i = start
     while i < args.len() {
         let a = args[i]
@@ -336,8 +340,8 @@ priv fn proj_dispatch_freeze(args: [str]) -> str
             let flag = if a == "-o" || a.starts_with("-o=") { "-o" } else { "--out" }
             out_arg = .Some(proj_take_flag_val(args, mut i, flag)?)
         }
-        else if a == "--allow-dirty" { allow_dirty = true }
-        else if a == "--used-only" { used_only = true }
+        else if a == "--allow-dirty" { options.allow_dirty = true }
+        else if a == "--used-only" { options.used_only = true }
         else if a == "--media" || a.starts_with("--media=") {
             let ids: Vec<str> = []
             if a.starts_with("--media=") {
@@ -371,6 +375,6 @@ priv fn proj_dispatch_freeze(args: [str]) -> str
     let doc = proj_read_json_file(path)?
     let val = proj_validate_doc(pjson_clone(doc), base, false)?
     let only: Vec<str> = match media_arg { .Some(v) => v, .None => [] }
-    let res = proj_bi_freeze(pjson_clone(doc), val.media.view_of(), out_s, only.view_of(), allow_dirty, used_only)?
+    let res = proj_bi_freeze(pjson_clone(doc), val.media.view_of(), out_s, only.view_of(), options)?
     proj_json_encode(proj_wrap_ok(pjson_obj_entries(res)))?
 }
