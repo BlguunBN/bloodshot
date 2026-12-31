@@ -34,7 +34,7 @@ test "bloodshot.gpu: Linux releases the cached shutter on a failed capture befor
                     Error { detail, .. } => detail == "interrupted before flush"
                 }
                 assert interrupted && owner != 0
-                assert Host.canvas_release_window(owner) == 0
+                assert release_canvas_window(owner) == 0
                 select_child(1)?
                 restore_parent()
             }
@@ -54,12 +54,12 @@ test "bloodshot.gpu: Linux closes the device owner even when a nested flat frame
             draw_empty_canvas(mut inner, false)?
             outer.close()
             // A second release must find no device. The other window still owns its pixels.
-            assert Host.canvas_release_window(owner) == 0
+            assert release_canvas_window(owner) == 0
             let pixels = std.buf.filled<u8>(spec.frame_bytes(), 0u8)
             let out = std.buf.slice_mut<u8>(mut pixels, 0, spec.frame_bytes())
             assert Host.canvas_read_bgra(mut out, 32, 32) == 1
             draw_empty_canvas(mut inner, true)?
-            assert Host.canvas_release_window(inner.host_handle()) == 1
+            assert release_canvas_window(inner.host_handle()) == 1
         }
     }
 }
@@ -82,10 +82,10 @@ test "bloodshot.gpu: Linux cancels an unflushed pass and closes child devices in
             let owner = child.host_handle()
             draw_empty_canvas(mut child, true)?
             child.close()
-            assert Host.canvas_release_window(owner) == 0
+            assert release_canvas_window(owner) == 0
             assert Host.canvas_select(2) == 0
             restore_parent()
-            assert Host.canvas_release_window(root.host_handle()) == 1
+            assert release_canvas_window(root.host_handle()) == 1
         }
     }
 }
