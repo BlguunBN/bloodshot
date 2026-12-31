@@ -93,7 +93,8 @@ clean
 }
 
 test "tools.build_stage: shot loads Windows defaults and invalidates cached exe on CPU change" {
-    if std.os.target_os() == 2 { return }
+    // Simulating MSYS selects GNU mv -T, unavailable on stock macOS.
+    if std.os.target_os() == 1 || std.os.target_os() == 2 { return }
     provide { std.sys.SystemFs, std.sys.SystemProcess } {
         let (pid, nonce) = std.sys.Fs.temp_seed("shot-launcher")
         let dir = "target/shot-launcher-${pid}-${nonce}"
