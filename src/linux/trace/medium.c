@@ -521,6 +521,16 @@ static inline bool inside_box(V p, V bmin, V bmax) {
          p.x < bmax.x && p.y < bmax.y && p.z < bmax.z;
 }
 
+// Classify the resumed point, including when the offset skipped both faces
+// of a thin neighbor. Only an exit as the next hit means we are inside.
+static bool null_contains(const World *w, PtNullVol nv, Ray r, float start, float time) {
+  V lp, ld;
+  hetero_to_local_ray(&w->objects[nv.inst], time, r.o + start * r.d, r.d, &lp, &ld);
+  if (!inside_box(lp, nv.bmin, nv.bmax)) return false;
+  const Hit h = pt_instance_hit(w, nv.inst, r, time, start, INFINITY);
+  return found(h) && !pt_null_medium_front(w, h, r.d, time);
+}
+
 PtMediumStack pt_init_null_media(const World *w, Ray r, float start, uint32_t mask, float time) {
   PtMediumStack st = {0};
   if (!w->med_tlas_nulls) return st;
@@ -528,13 +538,7 @@ PtMediumStack pt_init_null_media(const World *w, Ray r, float start, uint32_t ma
     const PtNullVol nv = w->null_vols[k];
     const Object *o = &w->objects[nv.inst];
     if (mask == Primary && ((uint32_t)o->m.origin.w & 1u) == 0u) continue;
-    V lp, ld;
-    hetero_to_local_ray(o, time, r.o + start * r.d, r.d, &lp, &ld);
-    if (!inside_box(lp, nv.bmin, nv.bmax)) continue;
-    // A shadow can resume outside a curved hull but still inside its bounds.
-    // Only an exit as the next crossing of this mesh puts the origin inside.
-    const Hit h = pt_instance_hit(w, nv.inst, r, time, start, INFINITY);
-    if (found(h) && !pt_null_medium_front(w, h, r.d, time))
+    if (null_contains(w, nv, r, start, time))
       pt_medium_push(&st, (int32_t)nv.inst, (uint8_t)nv.prio);
   }
   return st;
@@ -606,16 +610,15 @@ Ray pt_cross_null_medium(const World *w, Hit h, Ray r, uint32_t mask, float time
   if (enter) pt_medium_push(media, (int32_t)h.id, prio);
   else pt_medium_remove(media, (int32_t)h.id);
   if (w->null_vol_count > 1u) {
-    const V v_prev = offset(v_pos, v_geo);
+    const Ray resumed = {v_next, r.d};
     for (uint32_t k = 0u; k < w->null_vol_count; ++k) {
       const PtNullVol nv = w->null_vols[k];
       if (nv.inst == h.id) continue;
       const Object *co = &w->objects[nv.inst];
       if (mask == Primary && ((uint32_t)co->m.origin.w & 1u) == 0u) continue;
-      const Ray gap = {v_prev, v_next - v_prev};
-      const Hit other = pt_instance_hit(w, nv.inst, gap, time, 0.f, 1.f);
-      if (!found(other)) continue;
-      if (pt_null_medium_front(w, other, gap.d, time))
+      const bool now_in = null_contains(w, nv, resumed, 0.f, time);
+      if (now_in == pt_medium_has(media, (int32_t)nv.inst)) continue;
+      if (now_in)
         pt_medium_push(media, (int32_t)nv.inst, (uint8_t)nv.prio);
       else pt_medium_remove(media, (int32_t)nv.inst);
     }

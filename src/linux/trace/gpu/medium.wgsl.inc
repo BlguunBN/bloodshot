@@ -67,10 +67,15 @@ fn medLocalRay(id:u32,time:f32,origin:vec3f,dir:vec3f)->Ray {
     return Ray((origin-ps.origin)*ps.dual,dir*ps.dual);
 }
 fn medInsideBox(p:vec3f,bmin:vec3f,bmax:vec3f)->bool {return all(p>bmin) && all(p<bmax);}
-fn medHullHit(id:u32,r:Ray,time:f32,start:f32,end:f32)->Hit {
+// The offset may skip both faces of a thin neighbor. Test the resumed
+// point: its next crossing must be an exit for it to be inside.
+fn medContains(nv:MedNull,r:Ray,start:f32,time:f32)->bool {
+    let lr=medLocalRay(nv.inst,time,r.o+start*r.d,r.d);
+    if(!medInsideBox(lr.o,nv.bmin,nv.bmax)) {return false;}
     var key=0u;
     if(hasAlpha) {key=rayCovKey(r);}
-    return hitInstance(id,r,time,start,Hit(end,vec2f(0),none,none),false,key);
+    let h=hitInstance(nv.inst,r,time,start,Hit(medInf,vec2f(0),none,none),false,key);
+    return h.id!=none && !medNullFront(h,r.d,time);
 }
 fn medInitNull(r:Ray,start:f32,mask:u32,time:f32)->MediumStack {
     var st=MediumStack();
@@ -79,11 +84,7 @@ fn medInitNull(r:Ray,start:f32,mask:u32,time:f32)->MediumStack {
     for(var k=0u;k<n;k++) {
         let nv=medLoadNull(k);
         if(mask==1u && (u32(objects[nv.inst].offset.w)&1u)==0u) {continue;}
-        let lr=medLocalRay(nv.inst,time,r.o+start*r.d,r.d);
-        if(!medInsideBox(lr.o,nv.bmin,nv.bmax)) {continue;}
-        // A shadow resumed past the hull may still be inside its bounds.
-        let h=medHullHit(nv.inst,r,time,start,medInf);
-        if(h.id!=none && !medNullFront(h,r.d,time)) {mediumPush(&st,nv.inst);}
+        if(medContains(nv,r,start,time)) {mediumPush(&st,nv.inst);}
     }
     return st;
 }
@@ -130,15 +131,14 @@ fn medCrossNull(h:Hit,r:Ray,mask:u32,time:f32,media:ptr<function,MediumStack>,in
     if(enter) {mediumPush(media,h.id);} else {mediumRemove(media,h.id);}
     let n=medNullCount();
     if(n>1u) {
-        let vPrev=offset(tf.pos,vGeo);
+        let resumed=Ray(vNext,r.d);
         for(var k=0u;k<n;k++) {
             let nv=medLoadNull(k);
             if(nv.inst==h.id) {continue;}
             if(mask==1u && (u32(objects[nv.inst].offset.w)&1u)==0u) {continue;}
-            let gap=Ray(vPrev,vNext-vPrev);
-            let other=medHullHit(nv.inst,gap,time,0.,1.);
-            if(other.id==none) {continue;}
-            if(medNullFront(other,gap.d,time)) {mediumPush(media,nv.inst);} else {mediumRemove(media,nv.inst);}
+            let nowIn=medContains(nv,resumed,0.,time);
+            if(nowIn==mediumHas(media,nv.inst)) {continue;}
+            if(nowIn) {mediumPush(media,nv.inst);} else {mediumRemove(media,nv.inst);}
         }
     }
     *inside=mediumTop(media);
@@ -160,13 +160,13 @@ fn medBoxSpan(id:u32,bmin:vec3f,bmax:vec3f,origin:vec3f,dir:vec3f,time:f32,tMin:
     if(!(exitT>enter)) {return MedSpan();}
     return MedSpan(true,enter,exitT);
 }
-fn medCrossNullShadow(hitId:u32,enter:bool,p:vec3f,d:vec3f,tPrev:f32,tNext:f32,time:f32,ignore:u32,media:ptr<function,MediumStack>) {
+fn medCrossNullShadow(hitId:u32,enter:bool,p:vec3f,d:vec3f,tNext:f32,time:f32,ignore:u32,media:ptr<function,MediumStack>) {
     let n=medNullCount();
     if(n<=1u) {
         if(enter) {mediumPush(media,hitId);} else {mediumRemove(media,hitId);}
         return;
     }
-    // Remove exiting boxes before pushing entering ones in outermost-first order
+    // Remove exiting hulls before pushing entering ones in outermost-first order
     // so coplanar ties are independent of draw/BVH order.
     for(var pIdx=0u;pIdx<2u;pIdx++) {
         for(var k=0u;k<n;k++) {
@@ -178,9 +178,8 @@ fn medCrossNullShadow(hitId:u32,enter:bool,p:vec3f,d:vec3f,tPrev:f32,tNext:f32,t
                 let co=objects[nv.inst];
                 if((co.mask&2u)==0u) {continue;}
                 if(ignore!=0u && ((u32(co.offset.w)>>1u)&255u)==ignore) {continue;}
-                let other=medHullHit(nv.inst,Ray(p,d),time,tPrev,tNext);
-                if(other.id==none) {continue;}
-                nowIn=medNullFront(other,d,time);
+                if(mediumHas(media,nv.inst)!=(pIdx==0u)) {continue;}
+                nowIn=medContains(nv,Ray(p,d),tNext,time);
             }
             if(pIdx==0u && !nowIn) {mediumRemove(media,nv.inst);}
             else if(pIdx==1u && nowIn) {mediumPush(media,nv.inst);}
