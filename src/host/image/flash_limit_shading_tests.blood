@@ -73,6 +73,51 @@ priv fn fls_fill_rect(
     }
 }
 
+test "image.flash_limit.shading: contrast keeps a flat wall smooth where cell halos meet" {
+    // 19x15 px cells. Three adjacent cells across the top and two legs leave
+    // a one-cell channel. Its centre and inside corners meet opposing feathers.
+    let w = 1216u64
+    let h = 720u64
+    let lim = new_flash_limiter(w.to_u32(), h.to_u32(), 30.0, 2u32, 16u32, .Contrast)
+    for f in 0..5u64 {
+        let frame: Vec<u8> = Vec.filled(w * h * 4u64, 255u8)
+        fls_fill_rect(mut frame, w, (0u64, 0u64, w, h), 0u8)
+        if f % 2u64 == 1u64 {
+            fls_fill_rect(mut frame, w, (190u64, 150u64, 247u64, 165u64), 255u8)
+            fls_fill_rect(mut frame, w, (190u64, 165u64, 209u64, 210u64), 255u8)
+            fls_fill_rect(mut frame, w, (228u64, 165u64, 247u64, 210u64), 255u8)
+            fls_fill_rect(mut frame, w, (247u64, 210u64, 266u64, 225u64), 255u8)
+        }
+        let _ = step_flash_limiter(mut lim, .Rgba8 { data: move frame }, false)
+    }
+    let wall: Vec<u8> = Vec.filled(w * h * 4u64, 255u8)
+    let step = step_flash_limiter(mut lim, .Rgba8 { data: move wall }, false)
+    let .Rgba8 { data: out } = step.pixels else { assert false; return }
+    let core = out[(150u64 * w + 190u64) * 4u64]
+    assert core < 100u8
+    for x in 190u64..247u64 { assert out[(164u64 * w + x) * 4u64] == core }
+    assert out[(209u64 * w + 246u64) * 4u64] == core
+    assert out[(210u64 * w + 247u64) * 4u64] == core
+    // No narrow bright crest across the channel or diagonally across its corner.
+    let mid = (190u64 * w + 218u64) * 4u64
+    let corner = (171u64 * w + 215u64) * 4u64
+    assert out[mid] > core
+    assert std.f64.abs(out[mid].to_f64() - out[mid + 8u64].to_f64()) <= 2.0
+    assert std.f64.abs(out[corner].to_f64() - out[corner + (w - 1u64) * 8u64].to_f64()) <= 3.0
+    // The isolated outside edge retains the original rounded 57 px feather.
+    let mask = build_contrast_mask(lim, true, lim.env_luma.view_of())
+    let raw = flash_rasterize_cells(lim.after_sc, lim.env_luma.view_of())
+    let original = feather_attenuation_mask(raw.view_of(), w, h, 57u32)
+    for x in 130u64..190u64 {
+        let p = 180u64 * w + x
+        assert std.f32.abs(mask[p] - original[p]) < 1.0e-6f32
+    }
+    let dark: Vec<u8> = Vec.filled(w * h * 4u64, 0u8)
+    let _ = step_flash_limiter(mut lim, .Rgba8 { data: move dark }, false)
+    assert lim.before_peaks.general > 2u32
+    assert lim.after_peaks.general <= 2u32
+}
+
 test "image.flash_limit.shading: contrast preserves shaded swinging sphere and stays flash-safe" {
     let w = 128u32
     let h = 96u32

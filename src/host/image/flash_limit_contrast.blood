@@ -305,12 +305,6 @@ priv fn FlashLimitPixels.compress_current(
     }
 }
 
-/// Builds a conservative, C1-smooth upper-envelope mask over `cell_m` (`mask[p] >= cell_m[c]`
-/// everywhere inside cell `c`). When `lim.feather_px > 0`, the halo is
-/// `max(2 * feather_px, FLASH_LIMIT_CONTRAST_FEATHER_CELLS * max(cell_w, cell_h))` (at least `2` px
-/// to stay on the dilated branch of `feather_attenuation_mask`), so the visible 10%-90% ramp spans
-/// roughly `feather_px` and at least a full analysis cell, preventing rectangular tile edges.
-/// Explicit `feather_px == 0` stays strictly unfeathered.
 /// Effective outward feather radius in pixels scaled to at least `3` analysis cells when
 /// `feather_px > 0` (`req_scale = 1` for blend, `2` for contrast). `feather_px == 0` stays `0`.
 priv fn flash_effective_feather_px(lim: FlashLimiter, req_scale: u64) -> u64 {
@@ -375,6 +369,32 @@ priv fn FlashLimiter.unify_luma_components(
     }
 }
 
+/// Where two parabolic halos cross, their maximum can have a sharp valley
+/// (a bright line after compression). Raise it to the local symmetric mean.
+/// In cube-root space a single rounded cell's profile is concave on its
+/// support, so averaging cannot raise it. Stop at zero to keep that support.
+priv fn smooth_contrast_joins(
+    src: [f32], span: u64, stride: u64, radius: u64, mut dst: Vec<f32>,
+) {
+    for p in 0..src.len() {
+        let center = src[p]
+        dst[p] = center
+        if center <= 0.0f32 || center >= 1.0f32 { continue }
+        let pos = (p / stride) % span
+        let limit = std.num.min(radius, std.num.min(pos, span - 1u64 - pos))
+        let sum = center.to_f64()
+        let count = 1u64
+        for d in 1u64..=limit {
+            let left = src[p - d * stride]
+            let right = src[p + d * stride]
+            if left <= 0.0f32 || right <= 0.0f32 { break }
+            sum += left.to_f64() + right.to_f64()
+            count += 2u64
+        }
+        dst[p] = std.f32.max(center, (sum / count.to_f64()).to_f32())
+    }
+}
+
 priv fn build_contrast_mask(
     lim: FlashLimiter, active: bool, cell_m: [f32],
 ) -> Vec<f32> {
@@ -382,7 +402,9 @@ priv fn build_contrast_mask(
     let raw = flash_rasterize_cells(lim.after_sc, cell_m)
     let eff = contrast_effective_feather_px(lim)
     if eff == 0u64 { return raw }
-    feather_attenuation_mask(raw.view_of(), lim.width.to_u64(), lim.height.to_u64(), eff.to_u32())
+    // Round only narrow joins, at most a third of a cell at the minimum halo.
+    let radius = std.num.min(6u64, eff / 9u64)
+    feather_mask(raw.view_of(), lim.width.to_u64(), lim.height.to_u64(), eff.to_u32(), radius)
 }
 
 /// Solves minimal per-cell red attenuation against the actual feathered `luma_mask`, catching
