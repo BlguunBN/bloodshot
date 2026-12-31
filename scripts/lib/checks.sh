@@ -326,7 +326,7 @@ check_lint() {
   # Newer compilers print one `name: warning lint[rule] ...` line per finding and no summary.
   lint_stray="$(printf '%s\n' "$lint_out" | grep -v -E '^$|^normalized: |^[^ ]+: (warning|advice|error) lint\[' || true)"
   if [[ -n "$lint_stray" ]] && ! printf '%s\n' "$lint_out" | grep -q -E '^summary: |no findings|^ok'; then
-    printf '%s\n' "$lint_out" | tail -20 >&2
+    printf '%s\n' "$lint_stray" | tail -20 >&2
     echo "bloodshot check: lint did not run to a summary" >&2
     return 1
   fi
