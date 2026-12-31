@@ -148,6 +148,43 @@ test "project.freeze: bound samples before expansion, collapse holds and apply l
     }
 }
 
+test "project.freeze: exact wire cap, shared timeline budget and lazy full-source planning" {
+    provide { std.sys.SystemFs } {
+        let dir = "target/bloodshot_freeze_selection"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        std.sys.Fs.write_atomic("$dir/input.scene", "scene")?
+        let spec = proj_parse_json(r#"{"type":"stream_plate","source":"input.scene","session":"test","frames":100000}"#)?
+        let big = pjson_with_field(spec, "frames", PJson.Int(100001))
+        let rate = rat_from_i64(24)
+        let media: Vec<ProjMediaMetadata> = [
+            proj_bi_resolve("a", spec, dir, "media.a", 16, 16, rate)?,
+            proj_bi_resolve("b", spec, dir, "media.b", 16, 16, rate)?,
+            proj_bi_resolve("c", big, dir, "media.c", 16, 16, rate)?,
+        ]
+        let live: Vec<ProjBiFreezeRow> = [
+            ProjBiFreezeRow { name: "a", index: 0 },
+            ProjBiFreezeRow { name: "b", index: 1 },
+            ProjBiFreezeRow { name: "c", index: 2 },
+        ]
+        let doc = proj_parse_json(
+            r#"{"rate":"24","clips":[{"src":"a","at":0,"in":0,"duration":950},{"src":"b","at":950,"in":0,"duration":99051,"transform":{"opacity":[{"at":0,"value":0},{"at":99050,"value":0}]}}]}"#
+        )?
+        let full = plan_freeze(doc, media.view_of(), live.view_of(), [0u64, 1u64], false)?
+        assert full.len() == 0
+        assert (try plan_freeze(doc, media.view_of(), live.view_of(), [0u64, 2u64], false)).is_err()
+        let exact = plan_freeze(doc, media.view_of(), live.view_of(), [0u64], true)?
+        assert exact.len() == 1 && exact[0].len() == 950 && exact[0][0] == 1 && exact[0][949] == 950
+        let error_text = try {
+            let _ = plan_freeze(doc, media.view_of(), live.view_of(), [0u64, 1u64], true)?
+            ""
+        } catch {
+            ProjError { message, .. } => message
+        }
+        assert error_text.contains("selected timeline samples")
+    }
+}
+
 test "project.freeze: a publication collision rolls back only owned names" {
     provide { std.sys.SystemFs, Host } {
         let dir = "target/bloodshot_freeze_collision"
@@ -168,6 +205,15 @@ test "project.freeze: a publication collision rolls back only owned names" {
         assert proj_sv_stat_follow("$root/a").is_none()
         assert proj_sv_is_file("$root/b")
         assert proj_sv_stat_follow(proj_fld_join(stage.stage, "a")).is_some()
+
+        // Simulate both a blocked rollback destination and a replaced output.
+        let bundle = proj_fld_directory("bundle", stage.private_fd)?
+        defer { proj_os_fd_close(bundle) }
+        std.sys.Fs.make_dir_all("$root/a")?
+        let owned = proj_fld_stat(output, "a")?
+        let failed = rollback_freeze(output, bundle, entries.view_of(), [owned, owned])
+        assert failed.contains("'a'") && failed.contains("b (cannot verify ownership)")
+        assert proj_sv_stat_follow("$root/a").is_some() && proj_sv_is_file("$root/b")
     }
 }
 
