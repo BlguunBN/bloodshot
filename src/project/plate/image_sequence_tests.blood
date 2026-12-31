@@ -727,7 +727,7 @@ test "image_sequence: Linux preserves deep overlaps, shared pictures, slot reuse
         let neutral = "$dir/neutral.png"
         std.sys.Fs.write(first, seq_test_png_rgba16(16u32, 16u32, 65535u16, 0u16, 0u16, 65535u16))?
         std.sys.Fs.write(second, seq_test_png_rgba16(16u32, 16u32, 32790u16, 32890u16, 32990u16, 32768u16))?
-        let broken: [u8; 3] = [1u8, 2u8, 3u8]
+        let broken: Vec<u8> = [1u8, 2u8, 3u8]
         std.sys.Fs.write(neutral, broken)?
         let manifest = ProjectManifest {
             width: 16u32, height: 16u32, rate_num: 24, rate_den: 1, start: 0, end: 6
