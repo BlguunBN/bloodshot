@@ -138,9 +138,9 @@ blood run tools/linux_proof.blood
 * For `Scene3D`, `BLOODSHOT_TRACE=auto` (default, or unset) automatically falls
   back from `wgpu` to the CPU path tracer (all `64/64` `BsMatExt` words,
   `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) for unsupported features.
-  The wgpu path handles toon, masks, weathering, mesh media and analytic
+  The wgpu path handles toon, masks, weathering, sheer weave, mesh media and analytic
   spheres. Explicit `BLOODSHOT_TRACE=wgpu` reports unsupported combinations
-  such as visible sphere media and sheer cover porosity.
+  such as visible sphere media.
 * `project preview` serves BGRA, PNG and JPEG over JSONL, and with
   `--engine metal` (macOS only) short silent pieces of video:
   `{"at":120,"frames":30,"out":"piece.mp4"}` writes fragmented 10-bit HEVC that
