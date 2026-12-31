@@ -94,7 +94,7 @@ function Test-ReparsePoint([string]$path) {
     return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
 }
 
-foreach ($dir in @((Join-Path $Root 'target'), $Win, $Dl, $Bin)) {
+foreach ($dir in @((Join-Path $Root 'target'), $Win, $Dl, $Bin, $Store)) {
     if (Test-ReparsePoint $dir) { throw "windows-setup: refusing to stage Blood through junction or symlink $dir" }
 }
 
