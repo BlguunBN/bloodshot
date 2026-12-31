@@ -1,6 +1,5 @@
-// TLAS custom index = draw, primitive index = local triangle. Opaque
-// instances stay on the fixed-function path. Only cutouts and a point
-// light with an explicitly excluded housing need candidate inspection.
+// TLAS custom index = draw, primitive index = local triangle. Two-sided opaque
+// instances stay on the fixed-function path unless a light excludes a housing.
 uint coverageSeed;
 uvec3 corners(uint id,uint tri) {
     uint i=objects[id].mesh+3u*tri;
@@ -67,8 +66,15 @@ Hit traceRayOnce(Ray r,uint mask,float start,float end,uint skip,bool anyHit,ino
     rayQueryInitializeEXT(query,scene,flags,mask,r.o,start,r.d,end);
     while (rayQueryProceedEXT(query)) {
         uint id=rayQueryGetIntersectionInstanceCustomIndexEXT(query,false);
-        if (!covered(id,rayQueryGetIntersectionPrimitiveIndexEXT(query,false),
-                     rayQueryGetIntersectionBarycentricsEXT(query,false),r)) continue;
+        uint tri=rayQueryGetIntersectionPrimitiveIndexEXT(query,false);
+        // BS_DRAW_CULL_BACKFACES: authored winding stays local even under reflection.
+        if (objects[id].finish.w==0. && (uint(objects[id].offset.w)&262144u)!=0u) {
+            uvec3 ix=corners(id,tri);
+            vec3 a=vertices[ix.x].a.xyz,b=vertices[ix.y].a.xyz,c=vertices[ix.z].a.xyz;
+            vec3 d=rayQueryGetIntersectionObjectRayDirectionEXT(query,false);
+            if (!(dot(cross(b-a,c-a),d)<0.)) continue;
+        }
+        if (!covered(id,tri,rayQueryGetIntersectionBarycentricsEXT(query,false),r)) continue;
         if (skip!=0u && objects[id].finish.w==0. && ((uint(objects[id].offset.w)>>1)&255u)==skip) {
             skipped=true;
             continue;
