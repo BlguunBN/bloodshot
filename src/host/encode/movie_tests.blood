@@ -238,6 +238,44 @@ test "movie.trim: audio selection and data omission are independent, explicit an
     }
 }
 
+test "movie.trim: --drop-data alone keeps the sole audio stream and omits MOV timecode" {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Stdio.Capture
+    } {
+        let dir = "target/bloodshot_movie_timecode_test"
+        std.sys.Fs.remove_tree(dir) ?? ()
+        std.sys.Fs.make_dir_all(dir)?
+        defer { std.sys.Fs.remove_tree(dir) ?? () }
+        let raw = "$dir/raw.mp4"
+        let timed = "$dir/timecode.mov"
+        let out = "$dir/part.mov"
+        movie_test_make_h264_av(raw, 6, 30, 2, "30")?
+        let _ = run_tool_stdout("ffmpeg", [
+            "-nostdin", "-v", "error", "-i", raw.clone(), "-map", "0:v", "-map", "0:a:0",
+            "-c", "copy", "-timecode", "01:00:00:00", timed.clone(),
+        ])?
+        movie_test_assert_refused("strict timecode", ["trim", timed.clone(), "-o", out.clone()],
+            out, "unsupported 'data'")?
+        let (rc, json, err) = capture_movie_cli([
+            "trim", timed.clone(), "--from", "1s", "--to", "3s", "--drop-data", "--json", "-o", out.clone(),
+        ])
+        if rc != 0u8 { fail proj_failed("drop data alone: $err") }
+        let receipt = proj_parse_json(json)?
+        assert pjson_get_i64(receipt, "audio_stream") is .Some(0)
+        let .Arr(rows) = (pjson_get(receipt, "dropped_streams") ?? PJson.Null) else {
+            fail proj_failed("missing dropped streams: $json")
+        }
+        assert rows.len() == 1u64
+        assert pjson_get_i64(rows[0], "index") is .Some(2)
+        assert (pjson_get_str(rows[0], "codec_type") ?? "") == "data"
+        assert (pjson_get_str(rows[0], "codec_tag_string") ?? "") == "tmcd"
+        let probe = probe_movie_file(out, "out", "trimmed MOV")?
+        assert probe.audio is .Some(aud) && aud.index == 1 && aud.codec == "aac" && aud.sample_rate == 48000
+        assert movie_test_audio_digests(out)?.len() > 90u64
+        movie_test_decode_ok(out)?
+    }
+}
+
 test "movie.trim: preserves exact H.264+AAC packets, rotation, color tags, keyframe snap, and --exact" {
     provide {
         std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Stdio.Capture
