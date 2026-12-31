@@ -157,10 +157,19 @@ priv fn cli_1122_read_png_sample(bytes: [u8], off: u64, wide: bool) -> u16 {
     if wide { cli_1122_read_be16(bytes, off) } else { bytes[off].to_u16() }
 }
 
-/// Validates every chunk CRC32 of an 8-bit or 16-bit PNG (color types 0, 2, 4, 6; non-interlaced
-/// or Adam7), collects `IDAT` payloads, and extracts any `tRNS` key color before the first `IDAT`.
+/// The limiter's LUT expects oriented sRGB. Keep plain and sRGB-only PNGs on the
+/// straight-alpha path; let the display decoder interpret other color tags and EXIF.
+priv fn png_display_metadata(bytes: [u8], at: u64) -> bool {
+    chunk_tag_is(bytes, at, 'e', 'X', 'I', 'f')
+        || chunk_tag_is(bytes, at, 'g', 'A', 'M', 'A')
+        || chunk_tag_is(bytes, at, 'c', 'H', 'R', 'M')
+        || chunk_tag_is(bytes, at, 'i', 'C', 'C', 'P')
+        || chunk_tag_is(bytes, at, 'c', 'I', 'C', 'P')
+}
+
+/// Validate through IEND, including CRCs and possible eXIf after IDAT.
 priv fn cli_1122_collect_png_chunks(
-    bytes: [u8], hdr: (u32, u32, u8, u8, u8), mut idat: Vec<u8>,
+    bytes: [u8], hdr: (u32, u32, u8, u8, u8), mut idat: Vec<u8>, mut display: bool,
 ) -> (bool, Option<(u16, u16, u16)>) {
     let (ew, eh, edepth, ecolor, einter) = hdr
     let n = bytes.len()
@@ -195,6 +204,8 @@ priv fn cli_1122_collect_png_chunks(
             if clen > 0u64 { idat.push_bytes(bytes[data_at..crc_at]) }
         } else if chunk_tag_is(bytes, tag_at, 'I', 'E', 'N', 'D') {
             return (clen == 0u64 && saw_idat && crc_at + 4u64 == n, trns)
+        } else if edepth == 8u8 && png_display_metadata(bytes, tag_at) {
+            display = true
         }
         pos = crc_at + 4u64
     }
@@ -237,17 +248,14 @@ priv fn cli_1122_png_pass_spec(interlace: u8, p: u64) -> (u64, u64, u64, u64) {
 }
 
 priv fn FlashLimitFrame.decode_png(
-    bytes: [u8], hdr: (u32, u32, u8, u8, u8), path: str,
-) -> (FlashLimitPixels, bool) fails { Error } {
+    idat: [u8], hdr: (u32, u32, u8, u8, u8), trns: Option<(u16, u16, u16)>, path: str,
+) -> FlashLimitPixels fails { Error } {
     let (w, h, depth, color, interlace) = hdr
     let wide = depth == 16u8
     let wu = w.to_u64(); let hu = h.to_u64()
     if wu == 0u64 || hu == 0u64 {
         fail err(ErrorKind.Cli, "image: empty frame '$path'")
     }
-    let idat: Vec<u8> = []
-    let (ok, trns) = cli_1122_collect_png_chunks(bytes, hdr, mut idat)
-    if !ok { fail err(ErrorKind.Io, "image: invalid ${depth}-bit PNG '$path'") }
     let channels: u64 = if color == 0u8 { 1u64 } else if color == 4u8 { 2u64 } else if color == 2u8 { 3u64 } else { 4u64 }
     let bpp = if wide { channels * 2u64 } else { channels }
     if wu > ((std.u64.MAX - 16u64) / 9u64) / hu {
@@ -263,7 +271,7 @@ priv fn FlashLimitFrame.decode_png(
     }
     let raw = try {
         std.compress.deflate.inflate_zlib(
-            idat.view_of(),
+            idat,
             std.compress.deflate.Options { max_out: expected + 16u64 },
         )?
     } catch {
@@ -303,7 +311,7 @@ priv fn FlashLimitFrame.decode_png(
         }
     }
     let pixels: FlashLimitPixels = if wide { .Rgba16 { data: move out16 } } else { .Rgba8 { data: move out8 } }
-    (pixels, trns.is_some())
+    pixels
 }
 
 /// Writes a 16-bit RGBA buffer using `layout` (Gray16/Gray+Alpha16 when neutral, else RGB16/RGBA16).
@@ -360,9 +368,11 @@ priv fn load_flash_limit_frame(path: str) -> FlashLimitFrame
         let (w, h, depth, color, interlace) = hdr
         let ok_color = color == 0u8 || color == 2u8 || color == 4u8 || color == 6u8
         if (depth == 8u8 || depth == 16u8) && ok_color && (interlace == 0u8 || interlace == 1u8) {
-            // Decode directly so straight-alpha RGB at alpha == 0 stays intact (macOS
-            // decode_image_rgba zeroes fully transparent RGB for display stills).
-            let (pixels, has_trns) = FlashLimitFrame.decode_png(raw_bytes.view_of(), hdr, path)?
+            let idat: Vec<u8> = []
+            let display = false
+            let (ok, trns) = cli_1122_collect_png_chunks(raw_bytes.view_of(), hdr, mut idat, mut display)
+            if !ok { fail err(ErrorKind.Io, "image: invalid ${depth}-bit PNG '$path'") }
+            let has_trns = trns.is_some()
             // Expand tRNS key colors into an explicit alpha channel before RGB scaling.
             let layout = if depth == 8u8 {
                 if color == 2u8 && !has_trns { FlashLimitPngLayout.Rgb } else { FlashLimitPngLayout.Rgba }
@@ -375,6 +385,8 @@ priv fn load_flash_limit_frame(path: str) -> FlashLimitFrame
             } else {
                 FlashLimitPngLayout.Rgba
             }
+            if display { return FlashLimitFrame.from_display(path, layout, move raw_bytes)? }
+            let pixels = FlashLimitFrame.decode_png(idat.view_of(), hdr, trns, path)?
             return FlashLimitFrame { width: w, height: h, layout, pixels: move pixels, raw_bytes: move raw_bytes }
         }
     }
@@ -383,6 +395,11 @@ priv fn load_flash_limit_frame(path: str) -> FlashLimitFrame
     } else {
         FlashLimitPngLayout.Rgba
     }
+    FlashLimitFrame.from_display(path, layout, move raw_bytes)?
+}
+
+priv fn FlashLimitFrame.from_display(path: str, layout: FlashLimitPngLayout, move raw_bytes: Vec<u8>) -> FlashLimitFrame
+    needs { Host } fails { Error } {
     let dec = decode_image_rgba(path)?
     FlashLimitFrame {
         width: dec.width, height: dec.height, layout,
