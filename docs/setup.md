@@ -136,10 +136,11 @@ blood run tools/linux_proof.blood
   adapters such as Mesa Dozen instead of only `llvmpipe`. It is off by default,
   and non-conformant drivers may have missing or broken features.
 * For `Scene3D`, `BLOODSHOT_TRACE=auto` (default, or unset) automatically falls
-  back from `wgpu` to the CPU path tracer (all `60/60` `BsMatExt` words,
-  `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) whenever a scene uses
-  `SphereCloud3D`, active `Medium3D` or active `MatExt`. Explicit
-  `BLOODSHOT_TRACE=wgpu` fails with an error instead of dropping them.
+  back from `wgpu` to the CPU path tracer (all `64/64` `BsMatExt` words,
+  `Medium3D`/`Vol3D` and analytic `SphereCloud3D`) for unsupported features.
+  The wgpu path handles toon, masks, weathering, mesh media and analytic
+  spheres. Explicit `BLOODSHOT_TRACE=wgpu` reports unsupported combinations
+  such as visible sphere media and sheer cover porosity.
 * `project preview` serves BGRA, PNG and JPEG over JSONL, and with
   `--engine metal` (macOS only) short silent pieces of video:
   `{"at":120,"frames":30,"out":"piece.mp4"}` writes fragmented 10-bit HEVC that
