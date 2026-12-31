@@ -138,6 +138,8 @@ static void ep_bind_row(void *ctx, unsigned y) {
 // owns the allocation. On eviction or close, only live canvas pins keep it.
 struct BsSequenceDecode {
     BsHalf *pixels;
+    uint64_t handle, picture;
+    BsEpStat stat;
     size_t bytes, pins;
     bool displaced;
 };
@@ -170,6 +172,28 @@ void bs_sequence_release(BsSequenceLayer *layer) {
         free(decode);
     }
     bs_ep_unlock();
+}
+
+// Only search the selected canvas's live pins. Leave the decoder's resident
+// picture alone: A-B-A-B then needs one displaced A and one resident B.
+static const BsSequenceLayer *sequence_reuse_locked(const BsEpSlot *s, uint64_t handle,
+                                                    uint64_t picture, uint64_t host) {
+    if (!s || !s->is_image || picture >= s->count) return NULL;
+    BsEpStat st = {0};
+    bool checked = false;
+    for (uint32_t i = 1; i <= 64; ++i) {
+        const BsSequenceLayer *pin = bs_sequence_slot(i);
+        if (!pin || pin->host != host || !pin->decode) continue;
+        const BsSequenceDecode *d = pin->decode;
+        if (!d->displaced || d->handle != handle || d->picture != picture) continue;
+        if (!checked) {
+            char path[BS_EP_PATH_MAX];
+            if (!bs_ep_file_stat(s, picture, path, sizeof path, &st, NULL, 0)) return NULL;
+            checked = true;
+        }
+        if (!memcmp(&d->stat, &st, sizeof st)) return pin;
+    }
+    return NULL;
 }
 
 typedef struct {
@@ -209,14 +233,26 @@ uint64_t bloodshot_exr_plate_bind(
     char err[256] = {0};
     bs_ep_lock();
     uint32_t w = 0, h = 0;
-    const BsHalf *src = bs_ep_fetch_locked(handle, picture, 0, 0, &w, &h, NULL, err, sizeof err);
+    const BsHalf *src = NULL;
+#if defined(__linux__)
+    BsEpSlot *s = bs_ep_get_locked(handle, NULL, 0);
+    const BsSequenceLayer *reuse = layer ? sequence_reuse_locked(s, handle, picture, host) : NULL;
+    if (reuse) {
+        src = reuse->decode->pixels;
+        w = reuse->w;
+        h = reuse->h;
+    }
+#endif
+    if (!src) src = bs_ep_fetch_locked(handle, picture, 0, 0, &w, &h, NULL, err, sizeof err);
     if (!src) { bs_ep_unlock(); return bs_linux_error(err); }
     uint8_t *rgba = malloc((size_t)w * (size_t)h * 4u);
     if (!rgba) { bs_ep_unlock(); return bs_linux_error("out of memory"); }
     size_t n = (size_t)w * (size_t)h;
 #if defined(__linux__)
-    BsEpSlot *s = bs_ep_get_locked(handle, NULL, 0);
-    if (layer && s && s->is_image && bs_sequence_size(w, h)) {
+    if (reuse) {
+        ++reuse->decode->pins;
+        *layer = *reuse;
+    } else if (layer && s && s->is_image && bs_sequence_size(w, h)) {
         if (!s->sequence) {
             s->sequence = calloc(1, sizeof *s->sequence);
             if (!s->sequence) {
@@ -225,6 +261,9 @@ uint64_t bloodshot_exr_plate_bind(
                 return bs_linux_error("cannot pin image sequence decode");
             }
             s->sequence->pixels = s->dec_px;
+            s->sequence->handle = handle;
+            s->sequence->picture = picture;
+            s->sequence->stat = s->dec_stat;
             s->sequence->bytes = n * 8u;
         }
         ++s->sequence->pins;

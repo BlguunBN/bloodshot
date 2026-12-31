@@ -14,13 +14,16 @@ static bool sequence_full_image(const ImageInst *image, uint32_t w, uint32_t h) 
   return true;
 }
 
-// Report actual pins, excluding candidates rejected at decode or upload time.
+// Report one bit per distinct pinned allocation, at its last slot on this
+// canvas. Compare only live pins, before dropping the current reference.
 uint64_t bloodshot_canvas_release_sequences(void) {
   uint64_t released = 0;
   if (!frame.sequence_slots) return 0;
   for (unsigned i = 0; i < UI_MAX_EXTERNAL; ++i) {
     if (!frame.sequences[i].decode) continue;
-    released |= 1ull << i;
+    unsigned j = i + 1;
+    while (j < UI_MAX_EXTERNAL && frame.sequences[j].decode != frame.sequences[i].decode) ++j;
+    if (j == UI_MAX_EXTERNAL) released |= 1ull << i;
     bs_sequence_release(&frame.sequences[i]);
   }
   frame.sequence_slots = 0;

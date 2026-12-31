@@ -50,3 +50,48 @@ test "image_sequence: only full-frame slots pin pictures and release between tap
         }
     }
 }
+
+test "image_sequence: Linux shares alternating pictures within a tap and rechecks replaced files" {
+    if std.os.target() is .Linux {
+        provide { std.sys.SystemFs, ui.WindowHost, Host } {
+            let .Some(dir) = open_test_dir("imgseq_alternating") else { assert false; return }
+            defer { std.sys.Fs.remove_tree(dir) ?? () }
+            let a = "$dir/a.png"
+            let b = "$dir/b.png"
+            std.sys.Fs.write(a, seq_test_png_rgba16(16u32, 16u32, 32790u16, 32890u16, 32990u16, 32768u16))?
+            std.sys.Fs.write(b, seq_test_png_rgba16(16u32, 16u32, 32990u16, 32890u16, 32790u16, 32768u16))?
+            let source = open_exr_plate_seq(6u32, 0, 2, "$a\n$b", "")?
+            defer source.close()
+            let other = open_exr_plate_seq(6u32, 0, 2, "$a\n$b", "")?
+            defer other.close()
+            let window = ui.Window.open(16.0, 16.0, "alternating pins", ui.tokens.Theme.Dark,
+                ui.SurfaceMode.Headless { scale: ui.BackingScale.Scale1x })
+            defer window.close()
+            defer { let _ = Host.canvas_release_sequences() }
+            let stage = Stage.new(CompiledTimeline.empty(NS_PER_S))
+            let v = ui.View.new<PreviewMsg>(64, 16.0, 16.0)
+            stage.begin()
+            v.begin()
+            for i in 0..4 {
+                stage.layer_begin(v, bloodshot.gpu.LayerTransform.identity())
+                stage.video(exr_video_plate(source), i % 2, ui.Rect.new(0.0, 0.0, 16.0, 16.0), 1.0)
+                stage.layer_end(v)
+            }
+            for tap in 0..3 {
+                canvas_begin(0, false, 0.0, 0, true)?
+                Host.canvas_sequence_slots(16u32, 16u32, sequence_candidates(stage), stage.images.view_of())
+                for i in 0..4 {
+                    if tap == 2 && i == 2 {
+                        // Different byte length even on a coarse timestamp filesystem.
+                        std.sys.Fs.write(a, seq_test_png_rgba8(16u32, 16u32, 0u8, 255u8, 0u8, 255u8))?
+                    }
+                    let handle = if tap == 1 && i == 2 { other.plate().handle } else { source.plate().handle }
+                    assert Host.exr_plate_bind(handle, i % 2, window.host_handle(), 0, i + 1) == 1
+                }
+                // Last slots of distinct allocations: A and B end at 3 and 4.
+                // A different handle or changed A also leaves the original at 1.
+                assert Host.canvas_release_sequences() == (if tap == 0 { 12u64 } else { 13u64 })
+            }
+        }
+    }
+}
