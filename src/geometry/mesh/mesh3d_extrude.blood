@@ -267,7 +267,9 @@ priv fn PolyPt.f32_bevel_ok(base: [PolyPt], cap: [PolyPt], is_outer: bool, z_bac
 }
 
 priv fn PolyPt.f32_tris_ok(poly: [PolyPt], tris: [(u64, u64, u64)]) -> bool {
-    if tris.is_empty() { return false }
+    // Each bridge adds two vertices. A skipped ear leaves a gap even if every
+    // surviving triangle has positive area after rounding.
+    if poly.len < 3 || tris.len != poly.len - 2 { return false }
     for t in 0..tris.len {
         let (ia, ib, ic) = tris[t]
         let ax = poly[ia].x.to_f32().to_f64(); let ay = poly[ia].y.to_f32().to_f64()
@@ -675,26 +677,36 @@ pub fn Mesh3D.extrude_polygon(outer: [Point2], holes: [Vec<Point2>], options: Ex
 
     let cap_outer: Vec<PolyPt> = []; let cap_holes: Vec<Vec<PolyPt>> = []
     let merged: Vec<PolyPt> = []; let cap_tris: Vec<(u64, u64, u64)> = []
-    for step in 0..17u64 {
-        if step == 16u64 { outer_bev = 0.0; hole_bev = 0.0 }
+    // Keep the retry limit per width so one collapsed ring cannot exhaust both.
+    let outer_steps = 0u64
+    let hole_steps = 0u64
+    while true {
         let has_o = outer_bev > 1.0e-6; let has_h = hole_bev > 1.0e-6
         if !has_o { outer_bev = 0.0 }; if !has_h { hole_bev = 0.0 }
         cap_outer = if has_o { PolyPt.inset(outer_ring, outer_bev.to_f64()) } else { outer_ring.clone() }
-        let ok = !has_o || PolyPt.f32_bevel_ok(outer_ring, cap_outer, true, z_back, z_front, outer_bev, segs)
+        let outer_ok = !has_o || PolyPt.f32_bevel_ok(outer_ring, cap_outer, true, z_back, z_front, outer_bev, segs)
+        let holes_ok = true
         cap_holes = Vec.with_capacity(hole_rings.len())
         for h in 0..hole_rings.len() {
-            if !ok { break }
             let ih = if has_h { PolyPt.inset(hole_rings[h], hole_bev.to_f64()) } else { hole_rings[h].clone() }
-            if has_h && !PolyPt.f32_bevel_ok(hole_rings[h], ih, false, z_back, z_front, hole_bev, segs) { ok = false; break }
+            if has_h && !PolyPt.f32_bevel_ok(hole_rings[h], ih, false, z_back, z_front, hole_bev, segs) { holes_ok = false; break }
             cap_holes.push(move ih)
         }
-        if ok {
+        if outer_ok && holes_ok {
             merged = bridge_holes(cap_outer, cap_holes)
             cap_tris = triangulate_ear_clip(merged)
             if (!has_o && !has_h) || PolyPt.f32_tris_ok(merged, cap_tris) { break }
         }
-        if !has_o && !has_h { break }
-        outer_bev *= 0.5; hole_bev *= 0.5
+        // Shared widths and failures in the merged cap still retry together.
+        let both = options.hole_bevel is .None || (outer_ok && holes_ok)
+        if both || !outer_ok {
+            outer_steps += 1
+            outer_bev = if outer_steps >= 16 { 0.0 } else { outer_bev * 0.5 }
+        }
+        if both || !holes_ok {
+            hole_steps += 1
+            hole_bev = if hole_steps >= 16 { 0.0 } else { hole_bev * 0.5 }
+        }
     }
     if cap_tris.is_empty() { return m }
 
