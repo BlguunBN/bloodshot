@@ -198,8 +198,8 @@ fn traverse(r:Ray,t:f32,mask:u32,start:f32,end:f32)->Hit {
                     let u2=wtEdge(pb,pa);
                     if((u0<0. || u1<0. || u2<0.) && (u0>0. || u1>0. || u2>0.)) {continue;}
                     let det=u0+u1+u2;
-                    if(det==0.) {continue;}
-                    if(cull && !(dot(cross(v1-v0,v2-v0),d)<0.)) {continue;}
+                    // The dz swap and reversed edge order make front faces positive.
+                    if(det==0. || (cull && !(det>0.))) {continue;}
                     let tw=(u0*(sz*va[kz])+u1*(sz*vb[kz])+u2*(sz*vc[kz]))/det;
                     let dist=triPlaneT(d,v0,v1,v2,va,vb,vc,tw);
                     if(!(dist>start && dist<=h.t)) {continue;}

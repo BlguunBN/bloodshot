@@ -50,9 +50,10 @@ static inline Shear shear_ray(Ray r,bool cull) {
   float sz=dz!=0.f ? 1.f/dz : 0.f;
   return (Shear){r.o,r.d,kx,ky,kz,r.d[kx]*sz,r.d[ky]*sz,sz,cull};
 }
-// Use authored winding at ray time in mesh space, even for mirrored instances.
-static inline bool accepts_face(const Shear *sh,V a,V b,V c) {
-  return !sh->cull || dot(cross(b-a,c-a),sh->d)<0.f;
+// The dz swap and reversed edge order give det = -dot(cross(b-a,c-a),d)/abs(dz).
+// Reuse the watertight edges: subtracting a distant vertex can erase thin faces.
+static inline bool accepts_face(const Shear *sh,float det) {
+  return sh->cull ? det>0.f : det!=0.f;
 }
 // Plane-equation hit distance from the two shortest edges (anchored at their
 // shared vertex). Avoids catastrophic cancellation in Woop's sheared-z sum on
@@ -93,7 +94,7 @@ static inline bool tri_hit_wt(Shear sh,V v0,V v1,V v2,float start,float tmax,
   float u2=wt_edge(bx,by,ax,ay);
   if ((u0<0.f || u1<0.f || u2<0.f) && (u0>0.f || u1>0.f || u2>0.f)) return false;
   float det=u0+u1+u2;
-  if (det==0.f || !accepts_face(&sh,v0,v1,v2)) return false;
+  if (!accepts_face(&sh,det)) return false;
   float t;
   if (!tri_plane_t(sh.d,v0,v1,v2,a,b,c,&t))
     t=(u0*(sh.sz*a[sh.kz])+u1*(sh.sz*b[sh.kz])+u2*(sh.sz*c[sh.kz]))/det;
@@ -341,7 +342,7 @@ static __attribute__((always_inline)) inline bool four_core(
         if ((e0<0.f || e1<0.f || e2<0.f) && (e0>0.f || e1>0.f || e2>0.f)) continue;
       }
       float det=e0+e1+e2;
-      if (det==0.f) continue;
+      if (!accepts_face(sh,det)) continue;
       V v0=v3(s->a.x[i],s->a.y[i],s->a.z[i]);
       V v1=v3(s->b.x[i],s->b.y[i],s->b.z[i]);
       V v2=v3(s->c.x[i],s->c.y[i],s->c.z[i]);
@@ -350,7 +351,6 @@ static __attribute__((always_inline)) inline bool four_core(
         v1=mix(v1,v3(c2->b.x[i],c2->b.y[i],c2->b.z[i]),time);
         v2=mix(v2,v3(c2->c.x[i],c2->c.y[i],c2->c.z[i]),time);
       }
-      if (!accepts_face(sh,v0,v1,v2)) continue;
       float ti;
       if (!tri_plane_t(sh->d,v0,v1,v2,v0-sh->o,v1-sh->o,v2-sh->o,&ti))
         ti=(e0*(sh->sz*az[i])+e1*(sh->sz*bz[i])+e2*(sh->sz*cz[i]))/det;
