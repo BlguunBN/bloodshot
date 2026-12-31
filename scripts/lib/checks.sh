@@ -352,6 +352,7 @@ check_lint() {
     "$unmarked_copy unmarked_copy, $advice_count advice"
   echo "advice: $advice_count/$advice_cap_total (ratcheted: ${advice_summary:-none})"
   if (( unwired_count > unwired_cap )); then
+    printf '%s\n' "$lint_out" | grep -E 'bool_param_flag|screen_light|subsample_ns|close_window|Toon|BACK_OVERSHOOT|EXPO_' >&2 || true
     echo "lint: unwired_export ratchet failed: $unwired_count exceeds cap $unwired_cap; wire or remove public library API" >&2
     return 1
   fi
