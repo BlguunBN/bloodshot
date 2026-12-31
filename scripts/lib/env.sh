@@ -206,7 +206,7 @@ require_pkg() {
 
 ensure_loaded() {
   require_pkg
-  # Blood 0.0.23+ keeps the default workspace store in <cache>/v1/ws/<key>/f36/
+  # Blood 0.0.23+ keeps the default workspace store in <cache>/v1/ws/<key>/f52/
   # and syncs it incrementally inside lint, test, map, check, and build.
   # (Do not run `load --stage-only` here: it refuses to replace an existing head
   # with unchecked edits.)
@@ -496,7 +496,6 @@ check_linux_build_deps() {
     "fontconfig:fontconfig/fontconfig.h"
     "harfbuzz:hb-ft.h"
     "fribidi:fribidi/fribidi.h"
-    "libexif:libexif/exif-data.h"
     "glu:GL/glu.h"
     "icu-uc:unicode/utf8.h"
   )
