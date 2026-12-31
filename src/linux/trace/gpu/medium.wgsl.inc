@@ -67,15 +67,23 @@ fn medLocalRay(id:u32,time:f32,origin:vec3f,dir:vec3f)->Ray {
     return Ray((origin-ps.origin)*ps.dual,dir*ps.dual);
 }
 fn medInsideBox(p:vec3f,bmin:vec3f,bmax:vec3f)->bool {return all(p>bmin) && all(p<bmax);}
-fn medInitNull(origin:vec3f,mask:u32,time:f32)->MediumStack {
+fn medHullHit(id:u32,r:Ray,time:f32,start:f32,end:f32)->Hit {
+    var key=0u;
+    if(hasAlpha) {key=rayCovKey(r);}
+    return hitInstance(id,r,time,start,Hit(end,vec2f(0),none,none),false,key);
+}
+fn medInitNull(r:Ray,start:f32,mask:u32,time:f32)->MediumStack {
     var st=MediumStack();
     if(!medTlasNulls()) {return st;}
     let n=medNullCount();
     for(var k=0u;k<n;k++) {
         let nv=medLoadNull(k);
         if(mask==1u && (u32(objects[nv.inst].offset.w)&1u)==0u) {continue;}
-        let lr=medLocalRay(nv.inst,time,origin,vec3f(0,0,1));
-        if(medInsideBox(lr.o,nv.bmin,nv.bmax)) {mediumPush(&st,nv.inst);}
+        let lr=medLocalRay(nv.inst,time,r.o+start*r.d,r.d);
+        if(!medInsideBox(lr.o,nv.bmin,nv.bmax)) {continue;}
+        // A shadow resumed past the hull may still be inside its bounds.
+        let h=medHullHit(nv.inst,r,time,start,medInf);
+        if(h.id!=none && !medNullFront(h,r.d,time)) {mediumPush(&st,nv.inst);}
     }
     return st;
 }
@@ -127,11 +135,10 @@ fn medCrossNull(h:Hit,r:Ray,mask:u32,time:f32,media:ptr<function,MediumStack>,in
             let nv=medLoadNull(k);
             if(nv.inst==h.id) {continue;}
             if(mask==1u && (u32(objects[nv.inst].offset.w)&1u)==0u) {continue;}
-            let lp=medLocalRay(nv.inst,time,vPrev,vec3f(0,0,1)).o;
-            let ln=medLocalRay(nv.inst,time,vNext,vec3f(0,0,1)).o;
-            let wasIn=medInsideBox(lp,nv.bmin,nv.bmax);
-            let nowIn=medInsideBox(ln,nv.bmin,nv.bmax);
-            if(wasIn!=nowIn) {if(nowIn) {mediumPush(media,nv.inst);} else {mediumRemove(media,nv.inst);}}
+            let gap=Ray(vPrev,vNext-vPrev);
+            let other=medHullHit(nv.inst,gap,time,0.,1.);
+            if(other.id==none) {continue;}
+            if(medNullFront(other,gap.d,time)) {mediumPush(media,nv.inst);} else {mediumRemove(media,nv.inst);}
         }
     }
     *inside=mediumTop(media);
@@ -171,11 +178,9 @@ fn medCrossNullShadow(hitId:u32,enter:bool,p:vec3f,d:vec3f,tPrev:f32,tNext:f32,t
                 let co=objects[nv.inst];
                 if((co.mask&2u)==0u) {continue;}
                 if(ignore!=0u && ((u32(co.offset.w)>>1u)&255u)==ignore) {continue;}
-                let sp=medBoxSpan(nv.inst,nv.bmin,nv.bmax,p,d,time,-medInf,medInf);
-                if(!sp.ok) {continue;}
-                let wasIn=sp.t0<=tPrev && tPrev<sp.t1;
-                nowIn=sp.t0<=tNext && tNext<sp.t1;
-                if(wasIn==nowIn) {continue;}
+                let other=medHullHit(nv.inst,Ray(p,d),time,tPrev,tNext);
+                if(other.id==none) {continue;}
+                nowIn=medNullFront(other,d,time);
             }
             if(pIdx==0u && !nowIn) {mediumRemove(media,nv.inst);}
             else if(pIdx==1u && nowIn) {mediumPush(media,nv.inst);}

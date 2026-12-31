@@ -50,7 +50,7 @@ static inline __attribute__((always_inline)) V path(
   if (w->alpha) pt_set_coverage_key(hash32(n.seed+n.sample*0x85ebca6bu));
   unsigned limit=simple ? 1 : (unsigned)c[BS_CAM_BOUNCES];
   if (!simple && w->med_tlas_nulls) {
-    media=pt_init_null_media(w,r.o,mask,time);
+    media=pt_init_null_media(w,r,0.f,mask,time);
     int32_t top=pt_medium_top(&media);
     if (top>=0) inside=&w->objects[top].m;
   }

@@ -46,12 +46,9 @@ void pt_cross_null_medium_shadow(const World *w, uint32_t hit_id, bool enter,
         const Object *co = &w->objects[nv.inst];
         if (!(co->mask & Shadow)) continue;
         if (ignore && (((uint32_t)co->m.origin.w >> 1u) & 255u) == ignore) continue;
-        float s0 = 0.f, s1 = 0.f;
-        if (!null_box_span(co, nv.bmin, nv.bmax, p, d, time, -INFINITY, INFINITY, &s0, &s1))
-          continue;
-        const bool was_in = s0 <= t_prev && t_prev < s1;
-        now_in = s0 <= t_next && t_next < s1;
-        if (was_in == now_in) continue;
+        const Hit other = pt_instance_hit(w, nv.inst, (Ray){p,d}, time, t_prev, t_next);
+        if (!found(other)) continue;
+        now_in = pt_null_medium_front(w, other, d, time);
       }
       if (pass == 0u && !now_in) pt_medium_remove(media, (int32_t)nv.inst);
       else if (pass == 1u && now_in) pt_medium_push(media, (int32_t)nv.inst, (uint8_t)nv.prio);

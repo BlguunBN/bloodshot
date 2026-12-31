@@ -43,7 +43,7 @@ typedef struct {
 #pragma GCC visibility push(hidden)
 const BsMedium3D *pt_medium_of_obj(const World *w, const Object *o);
 float pt_medium_skin_frost(const World *w, const Object *o, V pos, V geo, float time);
-PtMediumStack pt_init_null_media(const World *w, V origin, uint32_t mask, float time);
+PtMediumStack pt_init_null_media(const World *w, Ray r, float start, uint32_t mask, float time);
 void pt_resolve_null_medium_hit(const World *w, Ray r, uint32_t mask, float time, Hit *h);
 void pt_null_medium_shadow_solid(const World *w, V p, V d, float start, float end,
                                  float time, unsigned ignore, Hit *h);

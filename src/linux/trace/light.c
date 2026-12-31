@@ -362,7 +362,7 @@ static V visibility_skipped(const World *w,V p,V d,float length,float time,float
       uint32_t box=within-1u;
       pt_medium_push(&media,(int32_t)box,pt_obj_prio(&w->objects[box]));
     } else if (w->med_tlas_nulls) {
-      media=pt_init_null_media(w,p+start*d,Shadow,time);
+      media=pt_init_null_media(w,(Ray){p,d},start,Shadow,time);
     }
   }
   V tau=rgb(1);
