@@ -123,7 +123,9 @@ is ignored for closed refractive solids, active `Medium3D` volumes, active
 `subsurface_random_walk` materials and nested air cavities (`ior == 1`
 with `dielectric_priority > 0`). Index-matched fog
 boxes retain the same entry and exit faces whether traced analytically or
-as triangles.
+as triangles. Active subsurface diffusion also keeps both faces when a bound
+`roughness_map` can supply thin-tissue coverage in blue. An explicit
+`masks.subsurface` replaces those tissue channels and disables that exception.
 
 GLB export preserves the effective sidedness of opaque materials, even on
 instances sharing one mesh. For transmissive dielectrics, `doubleSided: true`

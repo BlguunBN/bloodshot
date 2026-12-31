@@ -341,6 +341,26 @@ test "bloodshot.scene3d_abi: active subsurface walks retain the back faces used 
     }
 }
 
+test "bloodshot.scene3d_abi: mapped diffusion retains opposite faces without enabling a random walk" {
+    let s = Scene3D {}
+    s.begin(Camera3D { eye: v3(0.0, 0.0, 2.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 32.0, focus_distance: 2.0 }, Trace3D {})
+    let mesh = MeshId { index: 0u32 }
+    let map = Map3D { index: 1u32 }
+    let mapped = Material3D { cull_backfaces: true, roughness_map: map }
+    s.instance(mesh, Transform3D {}, Material3D { subsurface: 0.1, ..mapped.clone() })
+    s.instance(mesh, Transform3D {}, Material3D { subsurface_radius: v3(0.02, 0.0, 0.0), ..mapped.clone() })
+    s.instance(mesh, Transform3D {}, mapped)
+    s.instance(mesh, Transform3D {}, Material3D {
+        subsurface: 0.1, masks: MaterialMasks3D { subsurface: map.g() }, ..mapped.clone()
+    })
+    for i in 0..4u64 {
+        let base = CAM_WORDS + i * INST_WORDS
+        assert s.params[base + INST_ROUGHNESS_MAP] > 0.0
+        assert s.params[base + INST_DIFFUSE_TRANSMISSION] == 0.0
+        assert instance_culls_backfaces(s.params[base + INST_ORIGIN + 3]) == (i >= 2)
+    }
+}
+
 test "bloodshot.scene3d_abi: analytic and triangle medium boundaries always retain exit faces" {
     let cam = Camera3D { eye: v3(0.0, 0.0, 2.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 32.0, focus_distance: 2.0 }
     let mesh = MeshId { index: 0u32 }
