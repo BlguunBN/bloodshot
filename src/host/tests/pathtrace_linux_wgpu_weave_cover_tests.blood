@@ -151,7 +151,7 @@ priv fn render_woven_toon(dir: str, mode: str)
     let g = Geometry3D {}
     let panel = g.add(Mesh3D.panel())
     let s = Scene3D {}
-    s.begin(Camera3D { eye: v3(0.0, 0.0, 3.0), target: v3(0.0, 0.0, 0.0), focus_distance: 3.0 },
+    s.begin(Camera3D { eye: v3(0.0, 0.0, 3.0), target: v3(0.0, 0.0, 0.0), focus_distance: 3.0, fov_y_deg: 28.0 },
         Trace3D { sample_key: .Some(1176u64), spp: 16u32, bounces: 2u32, denoise_passes: 0u32 })
     let cloth = Material3D {
         albedo: v3(1.0, 1.0, 1.0), emission: v3(0.0, 1.0, 0.0),
