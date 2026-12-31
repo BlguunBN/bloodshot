@@ -217,6 +217,8 @@ impl Painter for ImagePanelRig {
             radius: 0.0, fill: ui.Color.srgb(227u8, 218u8, 204u8, 1.0)
         })
         stage.image(1u32, ui.Rect.new(560.0, 120.0, 300.0, 300.0), 1.0)
+        // The left end of the stroke crosses this image, well clear of the paper.
+        stage.image(2u32, ui.Rect.new(110.0, 130.0, 80.0, 80.0), 1.0)
         stage.layer_end(v)
         v.end(move root)
         let _ = sample
@@ -234,7 +236,12 @@ test "bloodshot.eval: a panel overlapping earlier strokes stays behind its Stage
         h.frame(sc, 0)
         h.pass(sc, 0, bloodshot.gpu.LayerPass.Layer { index })
         assert h.fb.strokes.len() == 1 - index
-        assert h.fb.images.len() == 1 && h.fb.images[0].image == 1u32
+        assert h.fb.images.len() == 2 && h.fb.images[0].image == 1u32
+        assert h.fb.images[1].image == 2u32 && (h.fb.images[1].flags & ui.engine.IMAGE_DRAW_BAND_MASK) == 0u32
+        if index == 0 {
+            // Within band zero the stroke still paints over the disjoint image.
+            assert (std.simd.u32x4.to_array(h.fb.strokes[0].meta)[2] & ui.engine.STROKE_BAND_MASK) == 0u32
+        }
         let panel = h.quad_sized(620.0, 420.0)
         assert panel is .Some(_)
         if panel is .Some(q) {
@@ -244,6 +251,38 @@ test "bloodshot.eval: a panel overlapping earlier strokes stays behind its Stage
             assert (h.fb.images[0].flags & ui.engine.IMAGE_DRAW_BAND_MASK) >> ui.engine.IMAGE_DRAW_BAND_SHIFT == band
         }
     }
+}
+
+test "bloodshot.eval: queued images inherit bands only through clipped overlap on their plane" {
+    let st = Stage.new(CompiledTimeline { tracks: [], segs: [], beats: [], duration_ns: ms(100) })
+    let fb = bloodshot.gpu.frame_buffers()
+    fb.images.reserve(STAGE_MAX_IMAGES)
+    let ink = ui.Color.srgb(255u8, 255u8, 255u8, 1.0)
+    let full = ui.Rect.new(0.0, 0.0, 100.0, 20.0)
+    let left = ui.Rect.new(0.0, 0.0, 20.0, 20.0)
+    let right = ui.Rect.new(70.0, 0.0, 30.0, 20.0)
+    fb.clips.push(ui.engine.clip_rect(left))
+    let panel = ui.engine.quad(full, ui.Rect.zero(), ui.engine.QUAD_RECT,
+        3u32 << ui.engine.QUAD_DRAW_BAND_SHIFT, 0.0, 0.0, ink, ink, 0.0, 0.0, 0.0, 1.0)
+    fb.quads.push(panel.with_clip_ix(0u32))
+    fb.quads.push(ui.engine.quad(full, ui.Rect.zero(), ui.engine.QUAD_RECT,
+        4u32 << ui.engine.QUAD_DRAW_BAND_SHIFT, 0.0, 0.0, ui.Color.clear(), ink, 0.0, 0.0, 0.0, 1.0))
+    // Only the first image touches the clipped panel. The next two overlap in sequence.
+    st.image(1u32, ui.Rect.new(10.0, 0.0, 30.0, 20.0), 1.0)
+    st.image(2u32, ui.Rect.new(30.0, 0.0, 30.0, 20.0), 1.0)
+    st.image(3u32, ui.Rect.new(50.0, 0.0, 20.0, 20.0), 1.0)
+    st.image_clipped(4u32, full, right, 1.0, false)
+    st.image_clipped(5u32, full, left, 1.0, true)
+    st.image(6u32, right, 1.0)
+    let before = std.perf.heap_allocs()
+    st.compose_lights(.All, mut fb)
+    assert std.perf.heap_allocs() == before
+    assert fb.images.len() == 6
+    for i in 0..6 {
+        let band = (fb.images[i].flags & ui.engine.IMAGE_DRAW_BAND_MASK) >> ui.engine.IMAGE_DRAW_BAND_SHIFT
+        assert band == (if i < 3 { 3u32 } else { 0u32 })
+    }
+    assert (fb.images[4].flags & ui.engine.QUAD_OVERLAY) != 0u32
 }
 
 @derive(Copy)
