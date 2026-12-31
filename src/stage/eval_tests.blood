@@ -285,6 +285,24 @@ test "bloodshot.eval: queued images inherit bands only through clipped overlap o
     assert (fb.images[4].flags & ui.engine.QUAD_OVERLAY) != 0u32
 }
 
+test "bloodshot.eval: clear vibrancy masks precede queued images in base and overlay bands" {
+    let st = Stage.new(CompiledTimeline { tracks: [], segs: [], beats: [], duration_ns: ms(100) })
+    let fb = bloodshot.gpu.frame_buffers()
+    let rect = ui.Rect.new(20.0, 10.0, 60.0, 40.0)
+    let clear = ui.Color.clear()
+    fb.quads.push(ui.engine.quad(rect, ui.Rect.zero(), ui.engine.QUAD_VIBRANCY,
+        2u32 << ui.engine.QUAD_DRAW_BAND_SHIFT, 0.0, 0.0, clear, clear, 0.0, 0.0, 0.0, 1.0))
+    fb.quads.push(ui.engine.quad(rect, ui.Rect.zero(), ui.engine.QUAD_VIBRANCY,
+        ui.engine.QUAD_OVERLAY | (5u32 << ui.engine.QUAD_DRAW_BAND_SHIFT),
+        0.0, 0.0, clear, clear, 0.0, 0.0, 0.0, 1.0))
+    st.image(1u32, rect, 1.0)
+    st.image_clipped(2u32, rect, rect, 1.0, true)
+    st.compose_lights(.All, mut fb)
+    assert fb.images.len() == 2
+    assert fb.images[0].flags == (2u32 << ui.engine.IMAGE_DRAW_BAND_SHIFT)
+    assert fb.images[1].flags == (ui.engine.QUAD_OVERLAY | (5u32 << ui.engine.IMAGE_DRAW_BAND_SHIFT))
+}
+
 @derive(Copy)
 priv struct ClippedLayerRig { seed: u8 }
 

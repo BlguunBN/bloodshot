@@ -547,6 +547,8 @@ priv fn clipped_draw_rect(raw: simd<f32, 4>, clip: Option<[f32; 4]>) -> ui.Rect 
 
 @budget(max_heap_allocs: 0)
 priv fn panel_has_ink(q: ui.engine.QuadInst) -> bool {
+    // Metal punches out destination alpha across the vibrancy mask even with a clear tint.
+    if q.kind == ui.engine.QUAD_VIBRANCY { return true }
     if std.simd.f16x4.to_array(q.fill)[3].to_f32() > 0.0 { return true }
     let border = std.simd.f16x4.to_array(q.border)
     q.kind == ui.engine.QUAD_GLASS || q.kind == ui.engine.QUAD_GLASS_PILL
