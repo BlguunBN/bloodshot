@@ -67,26 +67,30 @@ fn medLocalRay(id:u32,time:f32,origin:vec3f,dir:vec3f)->Ray {
     return Ray((origin-ps.origin)*ps.dual,dir*ps.dual);
 }
 fn medInsideBox(p:vec3f,bmin:vec3f,bmax:vec3f)->bool {return all(p>bmin) && all(p<bmax);}
-// The offset may skip both faces of a thin neighbor. Test the resumed
-// point: its next crossing must be an exit for it to be inside.
-fn medContains(nv:MedNull,r:Ray,start:f32,time:f32)->bool {
-    let lr=medLocalRay(nv.inst,time,r.o+start*r.d,r.d);
-    if(!medInsideBox(lr.o,nv.bmin,nv.bmax)) {return false;}
-    var key=0u;
-    if(hasAlpha) {key=rayCovKey(r);}
-    let h=hitInstance(nv.inst,r,time,start,Hit(medInf,vec2f(0),none,none),false,key);
-    return h.id!=none && !medNullFront(h,r.d,time);
-}
-fn medInitNull(r:Ray,start:f32,mask:u32,time:f32)->MediumStack {
+fn medInitNull(origin:vec3f,mask:u32,time:f32)->MediumStack {
     var st=MediumStack();
     if(!medTlasNulls()) {return st;}
     let n=medNullCount();
     for(var k=0u;k<n;k++) {
         let nv=medLoadNull(k);
         if(mask==1u && (u32(objects[nv.inst].offset.w)&1u)==0u) {continue;}
-        if(medContains(nv,r,start,time)) {mediumPush(&st,nv.inst);}
+        let lr=medLocalRay(nv.inst,time,origin,vec3f(0,0,1));
+        // Probe obliquely to avoid axis-aligned edges and poles.
+        let probe=Ray(origin,vec3f(0.421,0.719,1.));
+        if(medInsideBox(lr.o,nv.bmin,nv.bmax) && medNextIsExit(nv,probe,0.,time)) {mediumPush(&st,nv.inst);}
     }
     return st;
+}
+fn medNextIsExit(nv:MedNull,r:Ray,start:f32,time:f32)->bool {
+    var key=0u;
+    if(hasAlpha) {key=rayCovKey(r);}
+    let h=hitInstance(nv.inst,r,time,start,Hit(medInf,vec2f(0),none,none),false,key);
+    return h.id!=none && !medNullFront(h,r.d,time);
+}
+// The offset can skip both faces of a thin neighbor. Test the resumed point.
+fn medContains(nv:MedNull,r:Ray,start:f32,time:f32)->bool {
+    let lr=medLocalRay(nv.inst,time,r.o+start*r.d,r.d);
+    return medInsideBox(lr.o,nv.bmin,nv.bmax) && medNextIsExit(nv,r,start,time);
 }
 fn medTriFrame(h:Hit,time:f32)->MedFrame {
     let m=objects[h.id];

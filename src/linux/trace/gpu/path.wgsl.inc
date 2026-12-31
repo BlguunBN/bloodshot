@@ -62,7 +62,7 @@ fn path(lens0:Lens,p:vec2u,n0:Net,time:f32,count:u32)->Sample {
     var guideChain=hasGlass && (cam.mode&0x10000u)!=0u && cam.quality.z==0. && cam.history.y==0.;
     var maxDepth=u32(cam.quality.y);
     if(hasMedTlas) {
-        media=medInitNull(r,0.,mask,time);
+        media=medInitNull(r.o,mask,time);
         inside=mediumTop(&media);
     }
     var splitActive=false;

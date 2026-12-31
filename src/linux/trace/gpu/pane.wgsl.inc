@@ -60,7 +60,7 @@ fn visibilityMed(r:Ray,dist:f32,time:f32,first:f32,skip:u32,star:u32,within:u32,
     var media=MediumStack();var segStart=first;var transHits=0u;
     if(hasMedium) {
         if(within>0u) {mediumPush(&media,within-1u);}
-        else if(hasMedTlas) {media=medInitNull(r,start,2u,time);}
+        else if(hasMedTlas) {media=medInitNull(r.o+start*r.d,2u,time);}
     }
     // A casing, transparent pane, TLAS null medium, or target star requires the nearest hit.
     let clearShadow=autoClearShadow();

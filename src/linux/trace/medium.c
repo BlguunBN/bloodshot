@@ -516,32 +516,39 @@ static inline void hetero_to_local_ray(const Object *o, float time, V origin, V 
 }
 
 
+// A closed hull contains a point iff its first crossing is an exit.
+static bool next_is_exit(const World *w, PtNullVol nv, Ray r, float start, float time) {
+  const Hit h = pt_instance_hit(w, nv.inst, r, time, start, INFINITY);
+  return found(h) && !pt_null_medium_front(w, h, r.d, time);
+}
+
 static inline bool inside_box(V p, V bmin, V bmax) {
   return p.x > bmin.x && p.y > bmin.y && p.z > bmin.z &&
          p.x < bmax.x && p.y < bmax.y && p.z < bmax.z;
 }
 
-// Classify the resumed point, including when the offset skipped both faces
-// of a thin neighbor. Only an exit as the next hit means we are inside.
-static bool null_contains(const World *w, PtNullVol nv, Ray r, float start, float time) {
-  V lp, ld;
-  hetero_to_local_ray(&w->objects[nv.inst], time, r.o + start * r.d, r.d, &lp, &ld);
-  if (!inside_box(lp, nv.bmin, nv.bmax)) return false;
-  const Hit h = pt_instance_hit(w, nv.inst, r, time, start, INFINITY);
-  return found(h) && !pt_null_medium_front(w, h, r.d, time);
-}
-
-PtMediumStack pt_init_null_media(const World *w, Ray r, float start, uint32_t mask, float time) {
+PtMediumStack pt_init_null_media(const World *w, V origin, uint32_t mask, float time) {
   PtMediumStack st = {0};
   if (!w->med_tlas_nulls) return st;
   for (uint32_t k = 0u; k < w->null_vol_count; ++k) {
     const PtNullVol nv = w->null_vols[k];
     const Object *o = &w->objects[nv.inst];
     if (mask == Primary && ((uint32_t)o->m.origin.w & 1u) == 0u) continue;
-    if (null_contains(w, nv, r, start, time))
+    V lp, ld;
+    hetero_to_local_ray(o, time, origin, v3(0.f, 0.f, 1.f), &lp, &ld);
+    // Probe obliquely to avoid axis-aligned edges and poles.
+    const Ray probe = {origin, v3(0.421f, 0.719f, 1.f)};
+    if (inside_box(lp, nv.bmin, nv.bmax) && next_is_exit(w, nv, probe, 0.f, time))
       pt_medium_push(&st, (int32_t)nv.inst, (uint8_t)nv.prio);
   }
   return st;
+}
+
+// Classify the resumed point even when the offset skipped both faces of a thin neighbor.
+static bool null_contains(const World *w, PtNullVol nv, Ray r, float start, float time) {
+  V lp, ld;
+  hetero_to_local_ray(&w->objects[nv.inst], time, r.o + start * r.d, r.d, &lp, &ld);
+  return inside_box(lp, nv.bmin, nv.bmax) && next_is_exit(w, nv, r, start, time);
 }
 
 static void tri_outward_frame(const World *w, Hit h, float time, V *pos_out, V *n_out) {
