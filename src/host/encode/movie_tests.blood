@@ -161,7 +161,7 @@ test "movie.parse: timestamps, formatting, concat escaping, and CLI flags" {
     ]
     let og_spec = MovieTrimSpec {
         input: "in.mp4", out: "out.mp4", from_s: rat_new(3, 24)?, to_s: .None,
-        exact: false, replace: false, json: false, streams: MovieStreamOptions { .. },
+        exact: false, replace: false, json: false, streams: MovieStreamOptions {},
     }
     let og_code = try { let _ = plan_movie_trim(probe, open_gop, og_spec)?; "" } catch {
         ProjError { code, .. } => code.clone()

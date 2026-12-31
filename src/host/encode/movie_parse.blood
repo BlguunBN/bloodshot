@@ -272,7 +272,7 @@ priv fn parse_movie_trim_args(args: [str]) -> MovieCommand fails { ProjError } {
     let from_raw: Option<str> = .None
     let to_raw: Option<str> = .None
     let exact = false
-    let streams = MovieStreamOptions { .. }
+    let streams = MovieStreamOptions {}
     let replace = false
     let json = false
     let positional_only = false

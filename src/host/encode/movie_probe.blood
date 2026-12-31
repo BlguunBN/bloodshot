@@ -457,7 +457,7 @@ priv fn movie_io_is_efbig(kind: std.sys.IoKind) -> bool {
 /// with a strict `MOVIE_META_MAX_BYTES` capture limit.
 priv fn probe_movie_file(path: str, field: str, label: str) -> MovieProbe
     needs { std.sys.Process } fails { ProjError } {
-    probe_movie_streams(path, field, label, MovieStreamOptions { .. })?
+    probe_movie_streams(path, field, label, MovieStreamOptions {})?
 }
 
 priv fn probe_movie_streams(path: str, field: str, label: str, options: MovieStreamOptions) -> MovieProbe
