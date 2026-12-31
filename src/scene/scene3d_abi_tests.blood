@@ -302,6 +302,28 @@ test "bloodshot.scene3d: coupled plume flags and shutter poses preserve the 104-
     assert s.params.len() == 4*INST_WORDS && s.params[3*INST_WORDS+INST_FUZZ+3] == 0.375
 }
 
+test "bloodshot.scene3d_abi: backface culling preserves group bits and closed dielectric exits" {
+    let panel = MeshId { index: 0u32 }
+    let s = Scene3D {}
+    let slot = INST_ORIGIN + 3
+    s.instance(panel, Transform3D {}, Material3D {})
+    assert s.params[slot] == 1.0
+    s.instance(panel, Transform3D {}, Material3D {
+        cull_backfaces: true, camera_visible: false, shadow_group: 255u8,
+        transparent_shadows: true, light_group: 7u8
+    })
+    assert s.params[INST_WORDS + slot] == 262144.0 + 8190.0
+    s.set_light_group(255u8)
+    assert s.params[INST_WORDS + slot] == 262144.0 + 1022.0 + 255.0 * 1024.0
+    s.set_light_group(0u8)
+    assert s.params[INST_WORDS + slot] == 262144.0 + 1022.0
+    s.instance(panel, Transform3D {}, Material3D { cull_backfaces: true, ior: 1.5 })
+    assert s.params[2 * INST_WORDS + slot] == 1.0
+    s.instance(panel, Transform3D {}, Material3D { cull_backfaces: true, ior: 1.5, thin_thickness: 0.01 })
+    assert s.params[3 * INST_WORDS + slot] == 262145.0
+    assert s.params.len() == 4 * INST_WORDS
+}
+
 test "bloodshot.scene3d_abi: cast_shadow and transparent_shadows pack without changing stride" {
     let panel = MeshId { index: 0u32 }
     let s = Scene3D {}

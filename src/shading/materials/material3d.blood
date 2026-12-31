@@ -41,6 +41,10 @@ pub struct Material3D {
     pub metallic: f32 = 0.0
     /// Primary camera visibility is independent of reflections and shadows.
     pub camera_visible: bool = true
+    /// Cull back-facing triangles by mesh-local winding on ordinary instances,
+    /// including secondary and shadow rays. Closed refractive solids retain
+    /// both faces so rays can exit. Native materials default to two-sided.
+    pub cull_backfaces: bool = false
     /// Optional shadow-ignore tag (`1..255`, `0` = none) skipped when equal to a light's `ignore`
     /// (`PointLight3D.ignore`, `AreaLight.ignore`, `AimedSilk.ignore`, or `Scene3D.set_light_ignore`).
     pub shadow_group: u8 = 0u8
@@ -246,6 +250,10 @@ priv fn material_cauchy_b(mat: Material3D) -> f32 {
         return (mat.ior - 1.0) / (mat.abbe * CAUCHY_FC_INV_DIFF)
     }
     mat.dispersion
+}
+
+priv fn closed_refractive_solid(mat: Material3D) -> bool {
+    mat.ior > 1.0 && mat.transmission > 0.0 && mat.thin_thickness == 0.0
 }
 
 priv fn clone_material<T: std.Clone>(x: T) -> T { x.clone() }
