@@ -173,7 +173,8 @@ inline float air_height_mean(float k,float y0,float y1) {
 // Strictly bounded [0, 1] stratified transmittance for the 1-sample-per-texel
 // post-denoise scatter_air pass (where unbiased comb_transmission BK roulette
 // cannot be averaged across spp and would emit negative or >1 16x16 tiles) and
-// for extended Air3D modes. Multi-spp transport and measure_transport keep air_segment.
+// for camera samples and extended Air3D modes. Indirect transport and
+// measure_transport keep air_segment for ordinary heterogeneous air.
 float air_segment_bounded(constant Camera &cam,constant TraceExtra &extra,float3 p,float3 d,float length,uint2 seed,uint taps) {
     if (cam.aerosol.w>0) {
         float2 interval=air_chord(cam,p,d,length);

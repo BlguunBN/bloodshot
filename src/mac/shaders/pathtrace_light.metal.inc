@@ -166,10 +166,17 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
                 thread float *transmission = nullptr,
                 constant TraceExtra *fogExtra = nullptr,float fogDist = 0.f,float fogOp = 0.f,
                 texture2d<half,access::sample> env = {},device const float *cdf = nullptr,
-                thread float *volTr = nullptr) {
+                thread float *volTr = nullptr,constant TraceExtra *eyeAir = nullptr,float aired = 0.f) {
     float walked=0;
     [[unroll(1)]] for (uint i=0;i<32;++i) {
         float end=hit.instance_id==~0u ? INFINITY : hit.distance;
+        // The caller paid for the first segment. Pane traversal continues
+        // the same camera ray without returning to the bounce loop.
+        if (i && eyeAir) {
+            float reach=min(end,max(0.f,cam.air.w-aired-walked));
+            weight*=air_transmittance_bounded(cam,*eyeAir,r.origin,r.direction,reach,
+                uint2(hash32(seed+s*0x85ebca6bu+i),seed));
+        }
         float3 before=volume;
         if (has_local_light && fields.y>0 && (!depth || (depth==1 && pdf==0))) {
             float u=nested(net.c,seed+0x391b31u+i*7177u,s).x;
@@ -242,8 +249,9 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
         // Pane highlights share the glossy accumulator. Capture only
         // emission and in-scattering earned on this camera segment.
         if (write_volume && eyeVolume && mask==1u) *eyeVolume+=volume-before;
-        // On the first camera segment, weight contains only mist, cryo and thermal extinction.
-        if (write_primary && !i && transmission) *transmission*=lum(weight);
+        // Throughput already includes the camera segment's Air3D extinction.
+        if (write_primary && !i && transmission)
+            *transmission=eyeAir ? lum(weight) : *transmission*lum(weight);
         if (!atPane) {
             if (i) {
                 r.origin-=walked*r.direction;

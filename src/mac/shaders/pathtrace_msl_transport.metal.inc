@@ -215,12 +215,21 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
         // continuation get different streams even when they share a vertex.
         uint stratum=(pixel.x>>2)+65537u*(pixel.y>>2)+uint(cam.temporal.x)*0xdf1e5u;
         uint2 airKey=uint2(randomKey,hash32(stratum+(s>>4)*479u+depth*313u));
-        // Save the first interface before pane traversal or a steam guide can replace it.
-        if (write_primary && primary && !surfDepth) {
-            float seg=hit.instance_id==~0u ? 1e30f : hit.distance;
-            eyeRay.distance=hit.instance_id==~0u ? 1e30f : aired+hit.distance;
-            float tr=air_transmittance_ext(cam,extra,r.origin,r.direction,seg,airKey);
-            eyeRay.transmission=!depth ? tr : eyeRay.transmission*tr;
+        // Extinguish each camera sample before accumulation (including flat
+        // refill and temporal history). Split reflections inherit the path
+        // up to the interface and restart at surfDepth zero. Later exterior
+        // bounces already handle extinction at the hit or environment miss.
+        bool eyeAir=has_volumetrics && cam.air.x+cam.air.y>0.f && !surfDepth;
+        if (eyeAir || (write_primary && primary && !surfDepth)) {
+            float seg=hit.instance_id==~0u ? cam.air.w : hit.distance;
+            if (eyeAir)
+                weight*=air_transmittance_bounded(cam,extra,r.origin,r.direction,
+                    min(seg,max(0.f,cam.air.w-aired)),airKey);
+            if (write_primary && primary) {
+                eyeRay.distance=hit.instance_id==~0u ? 1e30f : aired+hit.distance;
+                if (eyeAir) eyeRay.transmission=lum(weight);
+                else if (!depth) eyeRay.transmission=1.f;
+            }
         }
         float4 volHit = float4(0.0f);
         if (has_panes || has_thermal || has_cryo || (has_local_light && localLight.w>0)) {
@@ -241,7 +250,8 @@ __attribute__((noinline)) Light path(World scene,TieTable order,device const Ver
                 (write_volume && primary && !surfDepth) ? &eye.volume : nullptr,
                 write_primary && primary && !surfDepth ? &eyeRay.transmission : nullptr,
                 (has_local_light && extra.fog0.x>0.f) ? &extra : nullptr,hazy ? aired : fogDist,fogOp,env,cdf,
-                (has_thermal && primary && !surfDepth) ? &volTr : nullptr);
+                (has_thermal && primary && !surfDepth) ? &volTr : nullptr,
+                eyeAir ? &extra : nullptr,aired);
             if (last_pdf==0.f) shadow_hits=0u;
             if (write_light_groups) lg_add(lg,0u,(result.glossy+glint)-prevPane);
             if (!wasRefl && reflectedPane) { last_gloss=float3(1.f); guideChain=false; }
