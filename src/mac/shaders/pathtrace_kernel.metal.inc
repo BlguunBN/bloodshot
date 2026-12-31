@@ -585,7 +585,7 @@ kernel void trace_paths(Tree tree [[buffer(0)]], TieTable order [[buffer(14)]],
             if (star.finish.w!=4) continue;
             uint strata=temporal || cam.tuning.z>0 || cam.limits.z>0 ? 1u:count;
             // These two sources bypass path() and join before sample deposit.
-            AirSegment starAir={&cam,has_volumetrics ? &traceExtra : nullptr,cam.air.w,uint2(hash32(seed+s),seed)};
+            AirSegment starAir={&cam,has_volumetrics ? &traceExtra : nullptr,cam.air.w,uint2(hash32(seed+s),seed),0.f};
             ray eye(lens.eye+offset,dir,0.f,INFINITY);
             if (any(star.cone.xyz>0)) {
                 float limit=g.instance==~0u ? eye.max_distance : g.depth;

@@ -169,12 +169,17 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
                 thread float *transmission = nullptr,
                 constant TraceExtra *fogExtra = nullptr,float fogDist = 0.f,float fogOp = 0.f,
                 texture2d<half,access::sample> env = {},device const float *cdf = nullptr,
-                thread float *volTr = nullptr,AirSegment eyeAir = {}) {
+                thread float *volTr = nullptr,AirSegment eyeAir = {},thread AirSegment *lastAir = nullptr,
+                bool deferAir = false) {
     float walked=0;
+    bool exterior=true;
     [[unroll(1)]] for (uint i=0;i<32;++i) {
         float end=hit.instance_id==~0u ? INFINITY : hit.distance;
         AirSegment air=eyeAir;
-        air.reach=max(0.f,eyeAir.reach-walked);
+        // Each exterior leg gets the same distance cap as pane_aperture
+        // and an explicit split. Glass chords pay only the pane's own Beer.
+        if (i) air.reach=cam.air.w;
+        if (!exterior) air.extra=nullptr;
         if (i && air.extra) air.key.x=hash32(eyeAir.key.x+i);
         float3 before=volume;
         if (has_local_light && fields.y>0 && (!depth || (depth==1 && pdf==0))) {
@@ -250,7 +255,13 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
         if (write_volume && eyeVolume && mask==1u) *eyeVolume+=volume-before;
         // Sources above used their own distances. Only continuing light
         // crosses the entire segment to this pane, surface or sky.
-        if (air.extra) weight*=air_to(air,r,end);
+        if (lastAir && !atPane) {
+            // Keep the final leg for volume events and the remaining
+            // distance across null boundaries after the ray is rewound.
+            *lastAir=air;
+            lastAir->start=walked;
+        }
+        if (air.extra && (atPane || !deferAir)) weight*=air_to(air,r,end);
         if (write_primary && !i && transmission)
             *transmission=air.extra ? lum(weight) : *transmission*lum(weight);
         if (!atPane) {
@@ -288,6 +299,7 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
         float leg=entry ? o.cone.x/max(1e-6f,f.cos_t) : 0.f;
         float3 rear=p+leg*through;
         float3 back=rear+leg*reflect(through,n);
+        exterior=false;
         if (entry && o.cone.y>0 && pane_inset(o,rear) && pane_inset(o,back)) {
             if (o.cone.z>0) {
                 float2 slope=nested(net.b,seed+0xf2de6u+depth*457u+i*0xb713u,s).zw;
@@ -333,6 +345,7 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
                     weight*=pass*(ct/max(c,1e-20f));
                     r.origin=ray_origin(rear,-n);
                     walked+=leg*inv;
+                    exterior=true;
                 } else {
                     weight*=tail*(ct/t);
                     r.origin=ray_origin(back,-n);
@@ -348,6 +361,7 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
                     weight*=(second ? ghost : front)*(sum/max(1e-20f,second ? b : a));
                     r.origin=ray_origin(second ? back : p,n);
                     r.direction=mirror;
+                    exterior=true;
                     if (second) walked+=2*leg*inv;
                     mask=7u;
                     pdf=0;
@@ -355,6 +369,7 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
                     weight*=pass*(sum/max(c,1e-20f));
                     r.origin=ray_origin(rear,-n);
                     walked+=leg*inv;
+                    exterior=true;
                 } else {
                     weight*=tail*(sum/t);
                     r.origin=ray_origin(back,-n);
@@ -367,6 +382,7 @@ void pass_panes(World scene,device const Object *objects,TieTable order,thread r
             // the next real interface, including total internal reflection.
             float chance=coated ? saturate(lum(R)) : f.reflectance;
             bool reflectHere=f.cos_t<=0 || u<chance;
+            exterior=reflectHere==entry;
             if (coated) weight*=reflectHere ? R/max(chance,1e-8f) : (1-R)/max(1-chance,1e-8f);
             r.direction=normalize(reflectHere ? mirror : through);
             r.origin=ray_origin(p,reflectHere ? n : -n);

@@ -118,3 +118,95 @@ test "bloodshot.gpu: Air3D follows reflected lamps and foreground emission indep
         }
     }
 }
+
+// The matte card cannot be consumed by pane_aperture. Its point light is
+// half a metre from the card and invisible to the reflected camera ray.
+priv fn capped_reflection(split: bool, lamp: bool, sigma_a: f32) -> f32 needs { Host } fails { Error } {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let s = Scene3D {}
+    let black = v3(0.0, 0.0, 0.0)
+    s.begin(Camera3D { eye: black, target: v3(0.0, 0.0, -1.0), focus_distance: 1.0, fov_y_deg: 0.3 },
+        Trace3D { spp: 64u32, bounces: 2u32, sample_key: .Some(1226u64), firefly_limit: 0.0,
+            split_glass: split, air: Air3D { sigma_a, distance: 1.5 } })
+    s.pane(panel, Pane3D {
+        center: v3(0.0, 0.0, -1.0), u: v3(4.0, 0.0, 0.0), v: v3(0.0, 4.0, 0.0),
+        thickness: 0.005, ior: 1.5,
+    })
+    let card = Transform3D.at(v3(0.0, 0.0, 2.0)).yaw(std.f32.PI).scaled(4.0, 4.0, 1.0)
+    if lamp {
+        s.instance(panel, card, Material3D { albedo: black, base_ior: 1.0, emission: v3(5.0, 0.0, 0.0) })
+    } else {
+        s.instance(panel, card, Material3D { albedo: v3(0.8, 0.8, 0.8), roughness: 1.0, base_ior: 1.0 })
+        s.point_light(panel, PointLight3D {
+            position: v3(0.0, 0.0, 1.5), intensity: v3(2.0, 2.0, 2.0), softening2: 0.001, scatter: 0.0,
+        })
+    }
+    let px = trace_size(g, s, 32u32, 32u32)?
+    openpbr_mean(px).x
+}
+
+test "bloodshot.gpu: Air3D caps each exterior pane leg independently with and without split glass" {
+    if std.os.target_os() != 1u8 { return }
+    provide { Host, std.sys.SystemStdio } {
+        for (split, lamp) in [(false, true), (false, false), (true, false)] {
+            let clear = capped_reflection(split, lamp, 0.0)?
+            assert clear > 0.01
+            let ratio = capped_reflection(split, lamp, 0.25)? / clear
+            // Lens to pane: 1 m. Pane to card: min(3, 1.5) m. Optional lamp leg: 0.5 m.
+            let distance = if lamp { 2.5f32 } else { 3.0f32 }
+            let expected = std.f32.exp(-0.25 * distance)
+            std.sys.Stdio.eprintln("Air3D cap split=$split lamp=$lamp: $ratio (expected $expected)")
+            assert (ratio - expected).abs() < 0.02
+        }
+    }
+}
+
+// A uniform open volume occupies [1,3] m. Red is its emission or single
+// scattering, blue the transmitted sky in the emission case.
+priv fn foreground_medium(scatter: bool, sigma_a: f32) -> V3 needs { Host } fails { Error } {
+    let g = Geometry3D {}
+    let cube = g.add(v3d_cube())
+    let panel = g.add(Mesh3D.panel())
+    let vol = Vol3D.new(4u32, 4u32, 4u32)?
+    vol.fill(1.0, 1.0, 1.0, 1.0)
+    let medium = Medium3D {
+        volume: g.volume(vol, VolFormat3D.Rgba16Float)?,
+        majorant: 1.0, sigma_s_scale: if scatter { 0.05 } else { 0.0 },
+        emit_color: v3(1.0, 0.0, 0.0), emit_scale: if scatter { 0.0 } else { 0.5 },
+        light_sampling: scatter, max_scatters: 0u32,
+    }
+    let s = Scene3D {}
+    let black = v3(0.0, 0.0, 0.0)
+    let environment = if scatter { black } else { v3(0.0, 0.0, 1.0) }
+    s.begin(Camera3D { eye: v3(0.0, 0.0, 2.0), target: black, focus_distance: 2.0, fov_y_deg: 0.3 },
+        Trace3D { spp: 64u32, bounces: 1u32, sample_key: .Some(1226u64), firefly_limit: 0.0,
+            environment, air: Air3D { sigma_a, distance: 4.0 } })
+    s.instance(cube, Transform3D {}, Material3D { ior: 1.0, transmission: 1.0, medium })
+    if scatter { s.directional(panel, v3(-1.0, 0.0, 0.0), 0.0, v3(10.0, 10.0, 10.0)) }
+    let px = v3d_trace(g, s, 32u32, 32u32)?
+    openpbr_mean(px)
+}
+
+test "bloodshot.gpu: Air3D stops at Medium3D emission and gathered collisions inside the hull" {
+    if std.os.target_os() != 1u8 { return }
+    provide { Host, std.sys.SystemStdio } {
+        let clear = foreground_medium(false, 0.0)?
+        let dim = foreground_medium(false, 0.4)?
+        let expected = (std.f32.exp(-0.4) - std.f32.exp(-1.2)) / 0.8
+        assert clear.x > 0.1 && clear.z > 0.1
+        assert (dim.x / clear.x - expected).abs() < 0.015
+        assert (dim.z / clear.z - std.f32.exp(-1.6)).abs() < 0.005
+        // The sun traverses another capped 4 m. Integrate the camera
+        // leg with the medium's own 0.05/m extinction in both exposures.
+        let lit = foreground_medium(true, 0.0)?
+        let hazy = foreground_medium(true, 0.4)?
+        let integral = (1.0 - std.f32.exp(-0.9)) / 0.45
+        let reference = (1.0 - std.f32.exp(-0.1)) / 0.05
+        let want = std.f32.exp(-2.0) * integral / reference
+        assert lit.x > 0.001
+        let ratio = hazy.x / lit.x
+        std.sys.Stdio.eprintln("Air3D medium gather: $ratio (expected $want)")
+        assert (ratio - want).abs() < 0.007
+    }
+}

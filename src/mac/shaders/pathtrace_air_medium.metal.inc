@@ -218,10 +218,12 @@ struct AirSegment {
     constant TraceExtra *extra;
     float reach;
     uint2 key;
+    float start; // pass_panes rewinds the returned ray by this distance
 };
 inline float air_to(AirSegment air,ray r,float t) {
     if (!air.extra) return 1.f;
-    return air_transmittance_bounded(*air.cam,*air.extra,r.origin,r.direction,min(t,air.reach),air.key);
+    return air_transmittance_bounded(*air.cam,*air.extra,r.origin+air.start*r.direction,r.direction,
+        clamp(t-air.start,0.f,air.reach),air.key);
 }
 float air_transmittance_ext(constant Camera &cam,constant TraceExtra &extra,float3 p,float3 d,float length,uint2 seed) {
     if (!has_volumetrics || cam.air.x+cam.air.y==0) return 1;
