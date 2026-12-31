@@ -241,12 +241,15 @@ Encoder                                   AVAssetWriter (H.264, HEVC, ProRes 444
 
 - **Scene-linear plates.** A custom base stamp with a reflected `device half4 *` at buffer 0
   writes a cleared RGBA16F radiance background (`1` = diffuse white; optional snapshot at buffer
-  2, mipmapped data map at texture 0). Keep the plate present across the shutter. `hdr_mac.m`
+  2, mipmapped data map at texture 0). `hdr_mac.m`
   integrates it into RGBA32F separately from the transparent Stage overlay (BGRA8 stamps,
   pre-comps, MacroLens). With bloom enabled, the plate feeds the Dual-Kawase pyramid, red
   emulsion, and diffraction directly (`bloom_threshold > 1` starts the knee in scene radiance).
   Resolve applies AgX, composites the premultiplied overlay in display-linear light, then encodes
-  and dithers once.
+  and dithers once. If a plate starts or ends during a shutter, Metal accumulates flat taps
+  separately. Each side is normalized by its shutter weight and developed with its last tap's
+  grade. The two premultiplied display-linear pictures are combined with their original weights;
+  an EXR negative retains only the weighted scene radiance.
 - **Recorded fields (`FieldSpec`).** Registered in `Scene.fields` (e.g. `Watershed.carve`), a
   field bakes deterministically on first compile in `shader_custom_mac.m` so an isolated seek
   matches a sequential render. For a watershed, the bake builds riverbed, rocks, direct light,
@@ -389,9 +392,11 @@ Encoder                                   AVAssetWriter (H.264, HEVC, ProRes 444
   subtracts the affine endpoint trend, and corrects the exponential with a sampled-pivot
   U-statistic (first two orders share three pivots; higher products use independent combs; short
   thin-air rays use fewer taps and weighted roulette sharing order per stratum, never rotations).
-  Uniform media use Beer directly. The post-denoise half-resolution `Air3D` scatter pass uses
+  Uniform media use Beer directly. Metal applies bounded `Air3D` extinction to each camera
+  ray before spatial or temporal accumulation. The additive half-resolution scatter pass uses
   bounded `[0, 1]` stratified transmittance and drops non-finite or negative RGB strata, while
-  multi-spp transport and chart measurements stay unbiased. Corona emission keeps clipped asinh quadrature;
+  indirect rays and chart measurements retain the unbiased estimator for ordinary heterogeneous air.
+  Corona emission keeps clipped asinh quadrature;
   `Corona3D.extinction` opts into attenuation along the visible column and photosphere rays.
   Metal `Plume3D` volumetric transport (`pathtrace_aether_mac.m`, `pathtrace_aether_shade.h`,
   `src/mac/shaders/pathtrace_aether_refine.metal.inc`) accepts an optional 104-float `BS_PLUME_EXT`

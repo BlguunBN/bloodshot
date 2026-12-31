@@ -119,7 +119,7 @@ priv fn project_verb_help(verb: str) -> Option<str> {
             verb: verb.clone(),
             synopsis: "PROJECT --input PATH [options]",
             summary: "Convert local SVG artwork to editable path layers and groups.",
-            options: "  --input PATH       SVG file path (required)\n  --at TIME          start frame or time\n  --duration N       duration in frames\n  --track N          destination track index\n  --prefix STR       ID prefix for generated layers\n  --scale F          uniform scale factor\n  --offset X Y       pixel offset\n  --emit-ops         print only the edit ops array\n",
+            options: "  --input PATH       SVG file path (required)\n  --at TIME          start frame or time\n  --duration N       duration in frames\n  --track N          destination track index\n  --prefix STR       ID prefix for generated layers\n  --element-ids      stable IDs for unique SVG names (default: positional)\n  --scale F          uniform scale factor\n  --offset X Y       pixel offset\n  --emit-ops         print only the edit ops array\n",
         }))
     }
     if verb == "place" {
@@ -215,7 +215,7 @@ priv fn project_verb_help(verb: str) -> Option<str> {
             verb: verb.clone(),
             synopsis: "PROJECT -o OUT [options]",
             summary: "Seal cached live stream-plate sources into portable plate.take/1 bundles.",
-            options: "  -o, --out OUT      output project JSON path\n  --media ID...      restrict to specific media IDs\n  --allow-dirty      allow freezing unsealed/dirty cache state\n",
+            options: "  -o, --out OUT      new or empty output directory\n  --media ID...      restrict to specific media IDs\n  --used-only        seal used pictures, one take per continuous range\n                     (up to $FREEZE_REPLY_LIMIT pictures/source and $FREEZE_SAMPLE_LIMIT timeline samples total)\n  --allow-dirty      allow freezing unsealed/dirty cache state\n",
         }))
     }
     if verb == "inspect" {

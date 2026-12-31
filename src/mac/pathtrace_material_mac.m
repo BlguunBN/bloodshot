@@ -191,8 +191,9 @@ bool bs_material_validate(const BsObject *o, char *reason, size_t cap) {
     if (!bs_ge0(o->film.z))
         return bs_mat_fail(reason, cap, "film_sigma_nm=%g must be >= 0", o->film.z);
     if (kind == 0) {
-        if (!bs_integer(o->origin.w, 0, 8191))
-            return bs_mat_fail(reason, cap, "shadow_group/camera_visible/transparent_shadows/light_group tag=%g out of integer [0, 8191] (light_group must be 0..7)", o->origin.w);
+        if (!bs_integer(o->origin.w, 0, 8191) &&
+            !bs_integer(o->origin.w, BS_DRAW_CULL_BACKFACES, BS_DRAW_CULL_BACKFACES + 8191))
+            return bs_mat_fail(reason, cap, "instance origin tag=%g out of integer [0, 8191] plus optional cull_backfaces bit (light_group must be 0..7)", o->origin.w);
         if (!bs_in(o->lamp.x, 0, 1))
             return bs_mat_fail(reason, cap, "print_mix=%g out of [0, 1]", o->lamp.x);
         if (!bs_in(o->lamp.y, 0, 1))
@@ -462,6 +463,8 @@ bool bs_trace_mat_ext_parse(const uint32_t *exts, uint64_t nexts,
             return bs_trace_err(err, cap, "invalid Scene3D Weave warp mask");
         if (!bs_in(e->weft_anisotropy, 0, 1) || !bs_in(e->specular_aa, 0, 1))
             return bs_trace_err(err, cap, "Scene3D MatExt weft_anisotropy or specular_aa out of [0, 1]");
+        if (!bs_mat_ext_toon_valid(e))
+            return bs_trace_err(err, cap, "invalid Scene3D Toon tint, softness or enable flag");
         if (!bs_mat_ext_cloth_valid(e))
             return bs_trace_err(err, cap, "Scene3D MatExt reserved cloth bits set");
         woven |= e->weave_warp != 0u;

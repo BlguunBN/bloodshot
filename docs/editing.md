@@ -192,6 +192,25 @@ Audio, stills, numbered sequences and nested compositions do not supply these
 settings. Matching requires a video file. Sequences default to the resulting
 project rate unless you pass `--source-rate`.
 
+## Overlay a static PNG with FFmpeg
+
+For CPU export, add a PNG matching the canvas dimensions to `media` as a single
+file (`"title":"title.png"`). Place it above the video in `clips`, for example:
+
+```json
+{"id":"card","src":"title","track":1,"at":8,"in":0,"duration":24}
+```
+
+`project validate edit.json --engine ffmpeg` checks the graph. Running
+`project render edit.json --engine ffmpeg --codec h264 -o out.mp4` shows the card on frames 8 through 31,
+including when an excerpt starts inside that interval. The CPU path uses straight
+PNG alpha in 8-bit BT.709 YUV before output chroma subsampling. `auto` keeps
+stills on the native compositor for linear-light blending and color management.
+
+Use an upright, full-frame still with source `in: 0`, normal speed, unit opacity
+and no alignment, fades, transforms, effects or special blending. Other image
+placements, JPEGs and numbered sequences still require the native compositor.
+
 ## Import a numbered image sequence
 
 To import a numbered PNG or JPEG sequence as one clip without a lossy intermediate encode,
@@ -235,6 +254,29 @@ linear-sRGB `RGBA16F` (11-bit significand), including PNG alpha and `tRNS`.
   use the sRGB curve for PNG `sRGB` or `gAMA` near 0.45455. Other supported explicit
   `gAMA` values use a power curve. Profiled images can therefore differ across hosts.
 
+## Keep SVG motion targets across revisions
+
+```sh
+./scripts/bloodshot project svg cut.json --input mark.svg --prefix mark \
+  --element-ids --track 0 --duration 24 --emit-ops > target/mark.json
+```
+
+Plan each revision against the same base project with the same prefix. With
+`--element-ids`, a circle with `id="Left"` produces clip `mark.id.Left` and
+source `mark.id.Left.path`. Replay clip edits against `mark.id.Left` even if
+another shape moves ahead of it. Fill and stroke share that clip. A transform
+on Left creates group `mark.g.id.Left`; a named `<g>` follows the same rule.
+Tracks still follow paint order. Without the flag, IDs remain positional
+(`mark.p001`, `mark.g001`).
+
+IDs are case-sensitive across the SVG root, groups and shapes. Unique names
+of 1–64 ASCII letters, digits, dots, dashes or underscores appear verbatim.
+Other nonempty unique names use `mark.hash.` plus the SHA-256 hex digest of
+the UTF-8 name. Missing or empty IDs keep positional names; **all** occurrences
+of a duplicate get positional names such as `mark.dup002` or `mark.g.dup001`.
+Rename those elements before reusing motion. A collision with an existing
+clip, source or group in its respective namespace fails the plan.
+
 ## Cut a live shot into a timeline
 
 The native project player can cut a registered `motion.take/1` producer like footage
@@ -277,8 +319,12 @@ document intact. After the preview ends, render it:
 ./scripts/bloodshot project render target/wide.json --frame-hashes -o target/wide.mp4
 ```
 
-The live input supplies opaque pictures. Put sound on its own track. Clip
-`gain_db` accepts either a number in `-120..36` or a `transform.keys` list in
+The live input supplies opaque pictures. Put sound on its own track.
+`project render` and `project loudness` copy mono clips to both stereo channels
+at unity (`L = R = M`), just like `audio --stereo`. Stereo channels stay
+independent, and multichannel sources use FFmpeg’s stereo downmix.
+
+Clip `gain_db` accepts either a number in `-120..36` or a `transform.keys` list in
 clip-local project frames (`linear`, `hold`, `smooth`, or `bezier`, plus
 optional `audio_range` from `project audio-keys --tag-range`), interpolated in
 dB per 48 kHz sample after `speed`/`ramp` and before `fade_in`/`fade_out`. Each
@@ -357,13 +403,21 @@ preserves container metadata tags (including `creation_time`, `location`, and
 keep the output container's brands. (`join` reads through FFmpeg's `concat`
 demuxer, which does not propagate per-input container format tags.)
 
-- **Supported inputs:** `.mp4` and `.mov` files with `format.start_time` of `0`,
+- **Supported inputs by default:** `.mp4` and `.mov` files with `format.start_time` of `0`,
   one non-attached-picture video stream (`h264`, `hevc`, or `prores`, `start_pts`
   `0`, `1/N` `time_base`), at most one audio stream (`aac`, `alac`, or
   uncompressed `pcm_*`, `start_pts` `0`), and no subtitle, data, or
   attached-picture streams (so nothing is dropped silently). ProRes and PCM
   audio require a `.mov` output path. Mirror, scale, shear, and translation
   display matrices are refused.
+- **Stream selection (`trim` only):** `--audio-stream N` keeps the zero-based
+  audio stream `N` and drops the other audio streams. `--drop-data` omits all
+  data tracks, including MOV timecode (`tmcd`). The flags work independently:
+  `movie trim take.mov --audio-stream 1 --drop-data --out mic.mov` keeps the
+  second audio stream. Missing ordinals, subtitles and attached pictures are
+  refused. The receipt lists each dropped stream by type and absolute input
+  index. JSON includes `audio_stream` (ordinal or `null`) and `dropped_streams`
+  (`index`, `codec_type`, `codec_tag_string` for each omission).
 - **`trim`:** `--from` (default `0`) and `--to` (exclusive, default EOF; must be
   `> --from` and `<=` video duration) accept `0`, `60s`, `1.5s`, `1500ms`,
   `MM:SS[.frac]`, or `HH:MM:SS[.frac]`. When `--from` is not on a video
@@ -475,12 +529,20 @@ as `shotA` and `shotB`, save this `edit.json` beside them:
 ```
 
 ```sh
+./scripts/bloodshot project validate edit.json --engine linear
 ./scripts/bloodshot project preview edit.json --engine linear
 # Send JSON lines on stdin, e.g. {"at":47}, {"at":48}, {"at":47}
 ./scripts/bloodshot project render edit.json --engine linear --codec exr -o delivery --no-audio
 ./scripts/bloodshot project freeze edit.json -o frozen_takes
 ```
 
+* Ordinary `project validate` checks the edit and local files offline. With
+  `--engine linear`, validation also asks each distinct live session for
+  `SessionInfo` once (5 s timeout), checks its ID, open file, scene, PID and
+  producer generation for each media entry, and runs the native schedule check.
+  It does not render or freeze frames. If you get `NOT_FOUND`, start the named
+  session and check `BLOODSHOT_PLATE_RUNTIME_DIR`. For a mismatch, open the
+  indicated file and scene in that session. Frozen EXR sequences need no session.
 * `in` is a zero-based picture index. The native sequence clock applies slips,
   trims, reverse, holds and ramps before adding `frame_origin` (default 1).
   Set `frames` to enforce the shot's edit bounds. The default scene is `Scene`.
@@ -526,6 +588,45 @@ camera leaves sibling cameras in the same scene file cached and undoing an edit
 hits the persistent EXR cache with zero renders. On `project render`, Bloodshot
 preflights the exact needed frames and batches them through `RenderSequence`.
 Replies include `cache_stats`, `stream_renders`, `stream_cached` and `frame_hash`.
+
+### Freeze only the pictures used by an edit
+
+By default `freeze` seals the full declared source, including handles for later
+trimming. To keep only the pictures the linear renderer selects for source `a`:
+
+```sh
+./scripts/bloodshot project freeze edit.json -o review --used-only --media a
+```
+
+`--used-only` plans only selected top-level live sources. It applies the
+picture clock, scalar speed or ramp to each clip and skips disabled video
+and zero opacity (including animated `transform.opacity` on the clip's local
+clock). It keeps pictures covered by other layers. It combines repeated
+pictures and skips sources with no pictures left.
+
+Planning allows 100,000 timeline samples across the selection, counting
+repeated clips and ramp durations. A speed-zero hold costs one sample, or
+the number of opacity keys plus two endpoint checks for animated opacity.
+Each source can use up to **950 distinct pictures**. This keeps one sorted,
+cache-enabled `RenderSequence` request, generation check and sequence digest
+per source. The cap budgets 4,096 bytes per path plus record overhead and
+256 KiB for the digest and header within BKU1's 4 MiB reply limit. Larger
+replies still fail protocol validation. Both planning limits are checked
+before contacting any producer and apply only to `--used-only`.
+
+Use a new or empty output directory. Bloodshot stages and validates all
+takes privately before publishing them. A copy or validation failure leaves
+the directory empty for retry.
+
+For example, `frame_origin: 1`, `frames: 12`, `in: 4`, `duration: 3` seals
+`frame_0005.exr` through `frame_0007.exr` with `available: [5,8]`. Import
+`review/a/take.json` with `project import-take` to start a three-picture
+project at `in: 0`. If cuts or retiming leave gaps, each continuous run gets
+its own validated `review/a/from_<first>/take.json`. The JSON receipt lists
+these under `takes.a.runs` with individual `take`, `available`, `frames` and
+`manifest_sha256` fields; cache and render counts cover the source as a whole.
+As with a full freeze, the bundles contain source pictures. The original
+timeline, effects, and sound remain in `edit.json`.
 
 The `BKU1` wire codec and IPC helpers live in `src/project/plate/plate_wire*.blood` and
 `src/project/plate/plate_ipc.blood`.

@@ -26,14 +26,14 @@ static inline bool null_box_span(const Object *o, V bmin, V bmax, V origin, V di
 }
 
 void pt_cross_null_medium_shadow(const World *w, uint32_t hit_id, bool enter,
-                                 V p, V d, float t_prev, float t_next,
+                                 V p, V d, float t_next,
                                  float time, unsigned ignore, PtMediumStack *media) {
   if (w->null_vol_count <= 1u) {
     if (enter) pt_medium_push(media, (int32_t)hit_id, pt_obj_prio(&w->objects[hit_id]));
     else pt_medium_remove(media, (int32_t)hit_id);
     return;
   }
-  // Remove exiting boxes before pushing entering ones in outermost-first
+  // Remove exiting hulls before pushing entering ones in outermost-first
   // null_vols order so coplanar ties are independent of draw/BVH order and
   // exits free stack slots before new entries are inserted.
   for (uint32_t pass = 0u; pass < 2u; ++pass) {
@@ -46,12 +46,9 @@ void pt_cross_null_medium_shadow(const World *w, uint32_t hit_id, bool enter,
         const Object *co = &w->objects[nv.inst];
         if (!(co->mask & Shadow)) continue;
         if (ignore && (((uint32_t)co->m.origin.w >> 1u) & 255u) == ignore) continue;
-        float s0 = 0.f, s1 = 0.f;
-        if (!null_box_span(co, nv.bmin, nv.bmax, p, d, time, -INFINITY, INFINITY, &s0, &s1))
-          continue;
-        const bool was_in = s0 <= t_prev && t_prev < s1;
-        now_in = s0 <= t_next && t_next < s1;
-        if (was_in == now_in) continue;
+        // Only current members can exit, and only absent ones can enter.
+        if (pt_medium_has(media, (int32_t)nv.inst) != (pass == 0u)) continue;
+        now_in = null_contains(w, nv, (Ray){p,d}, t_next, time);
       }
       if (pass == 0u && !now_in) pt_medium_remove(media, (int32_t)nv.inst);
       else if (pass == 1u && now_in) pt_medium_push(media, (int32_t)nv.inst, (uint8_t)nv.prio);
@@ -381,7 +378,7 @@ V pt_medium_last_stretch(const World *w, const PtMediumStack *media, V p, V d,
 
 static V medium_visibility(const World *w, uint32_t box, V p, V d, float dist, float time,
                            unsigned ignore, float scatter_scale, float rate_mult,
-                           uint32_t seed, bool *skipped) {
+                           uint32_t seed, bool *skipped, bool lamp) {
   const Object *bo = &w->objects[box];
   const float end = dist * (1.f - 0x1p-18f);
   const bool clear_shadow = pt_clear_shadow(w);
@@ -399,10 +396,10 @@ static V medium_visibility(const World *w, uint32_t box, V p, V d, float dist, f
         const V tau = hetero_transmittance_scaled(w, hm, bo, time, p, d, s1,
             med_shadow_key(p, 0u, seed), scatter_scale, rate_mult, kMedShadowRoulette);
         if (peak(tau) <= 0.f || s1 >= end) return tau;
-        return tau * pt_visibility_med(w, p, d, dist, time, s1, ignore, 0u, seed, skipped);
+        return tau * pt_visibility_med(w, p, d, dist, time, s1, ignore, 0u, seed, skipped, lamp);
       }
     }
-    return pt_visibility_med(w, p, d, dist, time, 0.f, ignore, 0u, seed, skipped);
+    return pt_visibility_med(w, p, d, dist, time, 0.f, ignore, 0u, seed, skipped, lamp);
   }
   if (w->med_tlas_nulls && bo->m.finish.w == BS_DRAW_INSTANCE && bo->m.medium.w == 1.f) {
     const BsMedium3D *hm = pt_medium_of_obj(w, bo);
@@ -422,7 +419,7 @@ static V medium_visibility(const World *w, uint32_t box, V p, V d, float dist, f
         if (peak(tau) <= 0.f) return rgb(0.f);
         const float next = h.t + hi(0x1p-19f, h.t * 0x1p-18f);
         if (next >= end) return tau;
-        return tau * pt_visibility_med(w, p, d, dist, time, next, ignore, 0u, seed, skipped);
+        return tau * pt_visibility_med(w, p, d, dist, time, next, ignore, 0u, seed, skipped, lamp);
       }
       const Object *ho = &w->objects[h.id];
       const uint8_t hp = pt_obj_prio(ho);
@@ -437,8 +434,11 @@ static V medium_visibility(const World *w, uint32_t box, V p, V d, float dist, f
            ho->ext && (ho->ext->sheer & BS_MAT_EXT_SHEER_COVER_MASK) != 0u);
       if (!passable) return rgb(0.f);
     }
+    // A passable hit precedes the box exit. Initialize all enclosing null
+    // media at the scatter point so their priorities survive that exit.
+    return pt_visibility_med(w, p, d, dist, time, 0.f, ignore, 0u, seed, skipped, lamp);
   }
-  return pt_visibility_med(w, p, d, dist, time, 0.f, ignore, box + 1u, seed, skipped);
+  return pt_visibility_med(w, p, d, dist, time, 0.f, ignore, box + 1u, seed, skipped, lamp);
 }
 
 static Stretch walk_medium(const PtVol3D *vol, const BsMedium3D *m, V lo_p, V ld,
@@ -516,9 +516,9 @@ static V medium_direct(const World *w, uint32_t box, V p, PhaseLobe lobe, V u, f
   float balance = light.delta ? 1.f : mis(light.pdf, pv);
   bool skipped = false;
   V tau = medium_visibility(w, box, p, light.direction, light.length, time,
-                            light.ignore, scatter_scale, rate_mult, seed, &skipped);
+                            light.ignore, scatter_scale, rate_mult, seed, &skipped, u.z >= w->env_p);
   if (peak(tau) <= 0.f) return rgb(0.f);
-  if (skipped && balance > 1.e-12f && balance < 1.f) balance = 1.f;
+  if (skipped) balance = 1.f;
   if (light.star) tau *= pt_coronal_T(&light.star->m, (Ray){p, light.direction}, light.length, seed + 4u);
   if (haze(w->c)) tau *= pt_air(w->c, p, light.direction, light.length, seed + 3u);
   if (w->fire) tau *= pt_soot(w, p, light.direction, light.length, time, uniform(seed ^ 0x13af7u));

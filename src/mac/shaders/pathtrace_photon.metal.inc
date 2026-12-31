@@ -79,6 +79,9 @@ void deposit_world(device atomic_uint *table, float3 pos, float3 ng, float3 flux
 // while leaving the main shading-normal guide untouched for OIDN and AOVs.
 // Passes through Pane3D (-4) to match pass_panes() staying at depth == 0.
 kernel void photon_guide(Tree tree [[buffer(0)]], device const Vertex *vertices [[buffer(1)]],
+#if MOVING
+    TieTable order [[buffer(14)]],
+#endif
                          device const uint *indices [[buffer(2)]], device const Object *objects [[buffer(3)]],
                          constant Camera &cam [[buffer(4)]], device const MapBank &bank [[buffer(6)]],
                          texture2d<half, access::write> geo [[texture(1)]],
@@ -95,6 +98,9 @@ kernel void photon_guide(Tree tree [[buffer(0)]], device const Vertex *vertices 
     test.assume_geometry_type(geometry_type::triangle);
     [[unroll(1)]] for (uint step = 0; step < 8u; ++step) {
         World scene = {tree, objects, {vertices, indices, &bank, seed + step * 0x1323u}};
+#if MOVING
+        scene.order=order;
+#endif
         auto hit = visible_hit(test, ray(origin, d, tmin, INFINITY), scene, 1u, time);
         if (hit.type == intersection_type::none) {
             geo.write(half4(0.h, 0.h, 0.h, 65000.h), p);
@@ -222,7 +228,7 @@ PhotonEmission emit_photon(device const Object &lamp, device const MapBank &bank
     return PhotonEmission{id, pos, d, flux, baseDiam, spreadAngle};
 }
 
-void trace_photon(World scene, constant Camera &cam, constant PhotonLaunch &launch,
+void trace_photon(World scene, constant Camera &cam, constant TraceExtra &extra, constant PhotonLaunch &launch,
                   device atomic_uint *energy, device atomic_uint *worldHash,
                   texture2d<half, access::read> geo, PhotonEmission emission,
                   uint lane, thread PhotonSpectrum &spectrum) {
@@ -370,6 +376,9 @@ void trace_photon(World scene, constant Camera &cam, constant PhotonLaunch &laun
         float area = sq(pitch) * dot(-view, lens.fwd) / nvg;
         if (!(area > 0.f)) return;
         float3 result = (f.diffuse + f.gloss) * flux * (cam.quality.w / (max(.002f, nl) * area));
+        // Only the screen splat bypasses camera transport. World-space
+        // deposits above receive eye extinction when the path gathers them.
+        result *= air_transmittance_bounded(cam, extra, lens.eye, -view, length(delta), uint2(key, id));
         uint pixel = p.y * size.x + p.x;
         device atomic_uint *out = energy + 3u * pixel;
         deposit(out, result.x, jitter);
@@ -382,10 +391,14 @@ void trace_photon(World scene, constant Camera &cam, constant PhotonLaunch &laun
 }
 
 kernel void photons(Tree tree [[buffer(0)]], device const Vertex *vertices [[buffer(1)]],
+#if MOVING
+    TieTable order [[buffer(14)]],
+#endif
                     device const uint *indices [[buffer(2)]], device const Object *objects [[buffer(3)]],
                     constant Camera &cam [[buffer(4)]], device const MapBank &bank [[buffer(6)]],
                     constant PhotonLaunch &launch [[buffer(8)]], device atomic_uint *energy [[buffer(10)]],
                     device atomic_uint *worldHash [[buffer(11)]],
+                    constant TraceExtra &extra [[buffer(13)]],
                     texture2d<half, access::read> geo [[texture(1)]], uint tid [[thread_position_in_grid]]) {
     uint id = launch.offset + tid;
     uint count = launch.count;
@@ -394,13 +407,16 @@ kernel void photons(Tree tree [[buffer(0)]], device const Vertex *vertices [[buf
     device const Object &lamp = objects[source];
     uint key = hash32(id + source * 0x9e3779b9u);
     World scene = {tree, objects, {vertices, indices, &bank, key}};
+#if MOVING
+    scene.order=order;
+#endif
     PhotonEmission emission = emit_photon(lamp, bank, launch, id, key);
     if (peak(emission.flux) <= 0.f) return;
     // Replay the same emission only if it reached a dispersive interface.
     // A miss, absorption or reflection on the first lane must not drop its siblings.
     PhotonSpectrum spectrum = {};
     [[unroll(1)]] for (uint lane = 0u; lane < 4u; ++lane) {
-        trace_photon(scene, cam, launch, energy, worldHash, geo, emission, lane, spectrum);
+        trace_photon(scene, cam, extra, launch, energy, worldHash, geo, emission, lane, spectrum);
         if (spectrum.lambda.x == 0.f) break;
     }
 }

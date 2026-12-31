@@ -22,7 +22,22 @@ pub enum Grain3D { Standard, Paper, Enamel, Pigment, Bark, Tarnish, Agate, Knit,
 @derive(Copy)
 pub enum FireSurface3D { Off, Obstacle, Timber, Leaf, Foliage }
 
+/// Camera-facing ink bands. Both RGB tints multiply the resolved linear
+/// albedo (including paint and maps) and are stored as unorm8 per channel.
+@derive(Copy)
+pub struct Toon {
+    pub lit: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    pub shade: V3 = V3 { x: 0.25, y: 0.25, z: 0.25 }
+    /// Width in N.L from the terminator towards the light, 0..1.
+    /// Zero gives a hard edge. Cast shadows use the disk centre throughout.
+    pub softness: f32 = 0.0
+}
+
 pub struct Material3D {
+    /// First active directional light in draw order; shade without one.
+    /// Replaces primary surface shading (including print), after holdouts.
+    /// Secondary rays still see the physical material.
+    pub toon: Option<Toon> = .None
     pub fire: FireSurface3D = .Off
     /// One hair crossing per tube, U around, V from root to tip. Linear
     /// albedo is bundle reflectance. Roughness is longitudinal beta M
@@ -41,6 +56,12 @@ pub struct Material3D {
     pub metallic: f32 = 0.0
     /// Primary camera visibility is independent of reflections and shadows.
     pub camera_visible: bool = true
+    /// Cull back-facing triangles by mesh-local winding on ordinary instances,
+    /// including secondary and shadow rays. Closed refractive solids, active
+    /// media, nested air cavities, subsurface random walks and diffusion with
+    /// a bound thin-tissue map retain both faces so rays can exit.
+    /// Native materials default to two-sided.
+    pub cull_backfaces: bool = false
     /// Optional shadow-ignore tag (`1..255`, `0` = none) skipped when equal to a light's `ignore`
     /// (`PointLight3D.ignore`, `AreaLight.ignore`, `AimedSilk.ignore`, or `Scene3D.set_light_ignore`).
     pub shadow_group: u8 = 0u8
@@ -246,6 +267,23 @@ priv fn material_cauchy_b(mat: Material3D) -> f32 {
         return (mat.ior - 1.0) / (mat.abbe * CAUCHY_FC_INV_DIFF)
     }
     mat.dispersion
+}
+
+priv fn subsurface_active(mat: Material3D) -> bool {
+    mat.diffuse_transmission == 0.0 &&
+        (mat.subsurface > 0.0 || mat.subsurface_radius.x > 0.0 ||
+         mat.subsurface_radius.y > 0.0 || mat.subsurface_radius.z > 0.0)
+}
+
+// Analytic null boxes and triangle traversal must see the same entry and exit boundaries.
+priv fn requires_exit_face(mat: Material3D) -> bool {
+    // The blue channel can request an opposite-sheet hit at any texel.
+    // An explicit coverage mask replaces both tissue channels and clears thinness.
+    let tissue_map = mat.roughness_map.index > 0u32 && mat.masks.subsurface.bits == 0u32
+    mat.medium.volume.index > 0u32 ||
+        ((mat.subsurface_random_walk || tissue_map) && subsurface_active(mat)) ||
+        (mat.ior == 1.0 && mat.dielectric_priority > 0u8) ||
+        (mat.ior > 1.0 && mat.transmission > 0.0 && mat.thin_thickness == 0.0)
 }
 
 priv fn clone_material<T: std.Clone>(x: T) -> T { x.clone() }

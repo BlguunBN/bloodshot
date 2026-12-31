@@ -260,9 +260,10 @@ run_golden() {
   # the host stays independent of the leaves and no production entry point changes.
   mkdir -p target/golden goldens
   runner="$ROOT/target/golden/runner$BIN_SUFFIX"
-  scratch="$(mktemp -d "$ROOT/target/golden/.run.XXXXXXXX")"
-  scratch_cache="$(mktemp -d "${TMPDIR:-/tmp}/bloodshot-golden-cache.XXXXXX")"
+  scratch="$(bs_build_stage .run.XXXXXXXX "$ROOT/target/golden")"
+  scratch_cache=""
   trap cleanup_golden EXIT
+  scratch_cache="$(mktemp -d "${TMPDIR:-/tmp}/bloodshot-golden-cache.XXXXXX")"
   if needs_rebuild "$runner" "$ROOT/scripts/bloodshot" "$ROOT/scripts/lib"; then
     require_linux_ui_headers || return 1
     : > "$scratch/started"
@@ -333,6 +334,7 @@ usage: bloodshot render <film> [out.mp4] [options]
   --beat NAME | --chunk k/N     Isolate a beat or a GOP-aligned part
   --resume                      Stage frames atomically and skip completed ones after interruption
   --backend auto|avfoundation|ffmpeg|vaapi|nvenc|mf   --no-audio   --timeout SECONDS
+  --strict-audio-qa             Require extended pre-render mix checks (default advisory; --loop checks the seam)
   --preset master|print|prores|web-vp9|social-x|draft|previs
 Example: ./scripts/bloodshot render copper_relay target/cut.mp4 --from f30 --to f150
 Run bloodshot render <film> --help for all binary options. For footage: bloodshot project --help.

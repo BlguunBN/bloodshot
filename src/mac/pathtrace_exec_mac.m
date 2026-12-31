@@ -28,13 +28,12 @@ static BsFeatures features;
 static id<MTLTexture> radiance[2], glossy[2], guide, albedo, fog;
 static id<MTLTexture> reservoirs, diGuide, fogTmp, focused, glints;
 static id<MTLBuffer> probes[2];
-static id<MTLComputePipelineState> probePSO[BsTraversalCount];
-static id<MTLComputePipelineState> march[BsTraversalCount], seedDI[BsTraversalCount],
-    filter, soften, composite;
+static BsTraceProgram *probePSO[BsTraversalCount], *march[BsTraversalCount], *seedDI[BsTraversalCount];
+static id<MTLComputePipelineState> filter, soften, composite;
 enum { EmptyPrefixBytes = 256 };
 static id<MTLBuffer> viewerSums, viewerIdBuf, emptyPrefix;
 static id<MTLDevice> viewerIdsDev;
-static id<MTLComputePipelineState> viewerIdsPSO[BsTraversalCount];
+static BsTraceProgram *viewerIdsPSO[BsTraversalCount];
 static uint32_t viewerWidth, viewerHeight, viewerCount, viewerIdW, viewerIdH;
 static BsTraceRegion g_traceRegion;
 
@@ -212,9 +211,9 @@ bool bs_trace_render_exposure(id<MTLCommandBuffer> cb, BsTrace *frame, BsSharedT
     // resources. Rebuild the centre for them, even when its color is cached.
     bool cached=merge && merge->hit[merge->index] && !aov.mask && !post && !reveal && !(frame->detail2x && guideOutput);
     NSString *msl = ((di && !seedDI[moving]) || (air && !march[moving])) ? bs_trace_ray_msl(moving) : nil;
-    if (di && !seedDI[moving]) seedDI[moving] = bs_metal_compile_pipeline(msl,@"seed_di",err,cap);
+    if (di && !seedDI[moving]) seedDI[moving] = bs_trace_aux_pipeline(msl,@"seed_di",(moving & BsDeform)!=0,err,cap);
     if (di && !seedDI[moving]) return false;
-    if (air && !march[moving]) march[moving] = bs_metal_compile_pipeline(msl,@"scatter_air",err,cap);
+    if (air && !march[moving]) march[moving] = bs_trace_aux_pipeline(msl,@"scatter_air",moving,err,cap);
     if (air && !march[moving]) return false;
     bool oidn = !frame->viewerBatch && !frame->viewerDraft && !warm && bs_trace_oidn_enabled();
     if ((oidn && !bs_trace_oidn_ready(frame->mediums.lit, err, cap)) ||
@@ -256,7 +255,7 @@ bool bs_trace_render_exposure(id<MTLCommandBuffer> cb, BsTrace *frame, BsSharedT
                     viewerIdsPSO[i] = nil;
             }
             if (!viewerIdsPSO[moving]) {
-                viewerIdsPSO[moving] = bs_metal_compile_pipeline(bs_trace_ids_msl(moving), @"viewer_ids", err, cap);
+                viewerIdsPSO[moving] = bs_trace_aux_pipeline(bs_trace_ids_msl(moving), @"viewer_ids", moving, err, cap);
                 if (!viewerIdsPSO[moving]) return false;
             }
         }
@@ -432,9 +431,7 @@ bool bs_trace_render_exposure(id<MTLCommandBuffer> cb, BsTrace *frame, BsSharedT
         [ce setTexture:guide atIndex:1];
         [ce setTexture:fog atIndex:2];
         [ce setTexture:plate->tex atIndex:3];
-        // Always bind (clearing unused slots 4..6 to nil): otherwise composite_air's
-        // read_write transmission [[texture(6)]] can alias scatter_air's HDRI dome.
-        bs_trace_aov_bind(ce, aov.mask & ~BsAovMatte, 4);
+        bs_trace_aov_bind(ce, aov.mask & BsAovVolume, 4);
         if (!bs_metal_dispatch(ce,w,h)) return false;
         if (gpuInfo && !(cb = timed_flush(cb, "Scene3D air", stageT0, &airMs, err, cap))) return false;
     }

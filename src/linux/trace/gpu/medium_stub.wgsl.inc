@@ -12,12 +12,12 @@ fn medTlasNulls()->bool {return false;}
 fn medHasNulls()->bool {return false;}
 fn medOfObj(id:u32)->u32 {return 0u;}
 fn medIsNull(id:u32)->bool {return false;}
-fn medInitNull(origin:vec3f,mask:u32,time:f32)->MediumStack {return MediumStack();}
+fn medInitNull(origin:vec3f,mask:u32,time:f32,ignore:u32)->MediumStack {return MediumStack();}
 fn medResolveNullHit(r:Ray,mask:u32,time:f32,h:Hit)->Hit {return h;}
 fn medNullShadowSolid(p:vec3f,d:vec3f,start:f32,end:f32,time:f32,ignore:u32,h:Hit)->Hit {return h;}
 fn medNullFront(h:Hit,dir:vec3f,time:f32)->bool {return true;}
 fn medCrossNull(h:Hit,r:Ray,mask:u32,time:f32,media:ptr<function,MediumStack>,inside:ptr<function,u32>)->Ray {return r;}
-fn medCrossNullShadow(hitId:u32,enter:bool,p:vec3f,d:vec3f,tPrev:f32,tNext:f32,time:f32,ignore:u32,media:ptr<function,MediumStack>) {}
+fn medCrossNullShadow(hitId:u32,enter:bool,p:vec3f,d:vec3f,tNext:f32,time:f32,ignore:u32,media:ptr<function,MediumStack>) {}
 fn medAnalyticNullTau(p:vec3f,d:vec3f,t0:f32,t1:f32,time:f32,step:u32,seed:u32)->vec3f {return vec3f(1.);}
 fn medShadowSegTau(id:u32,p:vec3f,d:vec3f,t0:f32,t1:f32,time:f32,step:u32,seed:u32)->vec3f {return vec3f(1.);}
 fn medLastStretch(media:ptr<function,MediumStack>,p:vec3f,d:vec3f,t0:f32,t1:f32,time:f32,step:u32,seed:u32)->vec3f {return vec3f(1.);}
