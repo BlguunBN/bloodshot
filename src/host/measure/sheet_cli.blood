@@ -197,7 +197,11 @@ priv fn sheet_collect_dir(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Err
     let names: Vec<str> = []
     for i in 0..entries.len() {
         let name = entries[i].name
-        if !name.starts_with("._") && img_is_image(name) { names.push(name.clone()) }
+        if name.starts_with("._") || !img_is_image(name) || entries[i].kind is .Dir { continue }
+        if !(entries[i].kind is .File) && sheet_is_dir(std.path.join_in(std.path.host_flavor(), dir, name)) {
+            continue
+        }
+        names.push(name.clone())
     }
     if names.len() == 0 { fail err(ErrorKind.Cli, "no .png/.exr/.jpg/.jpeg images found in '$dir'") }
     names.sort_by(sheet_cmp_natural)
@@ -408,10 +412,11 @@ priv fn sheet_fit_tile(src: bloodshot.measure.RgbImage, tw: u32, th: u32) -> blo
 priv fn sheet_truncate_label(text: str, max_chars: u64) -> str {
     if max_chars == 0 { return "" }
     if text.len() <= max_chars { return text.clone() }
-    if max_chars <= 2 { return text[0..max_chars].clone() }
-    let cut = text.floor_char_boundary(max_chars - 2)
+    // The bitmap font advances one cell per byte. Keep only complete UTF-8 characters.
+    let budget = if max_chars <= 2 { max_chars } else { max_chars - 2 }
+    let cut = text.floor_char_boundary(budget)
     let out = text[0..cut].clone()
-    out.push("..")
+    if max_chars > 2 { out.push("..") }
     out
 }
 

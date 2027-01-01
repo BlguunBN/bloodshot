@@ -97,7 +97,7 @@ priv fn sheet_scan_video(video: str, vf: str, size: u64, total: u64, threshold: 
     needs { std.sys.Process } fails { Error } {
     let cmd = std.sys.command("ffmpeg")
     cmd.args = [
-        "-nostdin", "-loglevel", "error", "-xerror", "-i", video.clone(), "-map", "0:v:0",
+        "-nostdin", "-loglevel", "error", "-xerror", "-i", sheet_video_input(video), "-map", "0:v:0",
         "-vf", vf.clone(), "-fps_mode", "passthrough", "-frames:v", "${total + 1}",
         "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
     ]
