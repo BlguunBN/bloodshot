@@ -334,6 +334,11 @@ test "hero: Celadon fixed sampling survives a three-frame painter time shift" {
         b.frame(trim, frame_to_ns(f, spec.fps))
         assert same_cpu_picture(a, original.geometry, b, trim.geometry)
     }
+    // At frame 8 both cuts are moving, but the trimmed camera is three frames ahead.
+    a.frame(original, frame_to_ns(8, spec.fps))
+    b.frame(trim, frame_to_ns(8, spec.fps))
+    assert bare_picture(a) && bare_picture(b)
+    assert !same_cpu_picture(a, original.geometry, b, trim.geometry)
 }
 
 @budget(max_heap_allocs: 0)
