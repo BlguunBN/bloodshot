@@ -16,6 +16,7 @@ priv struct ReleaseTargets {
     @std.Json(rename: "macos-arm64") macos_arm64: Option<ReleaseTarget> = .None
     @std.Json(rename: "linux-x64") linux_x64: Option<ReleaseTarget> = .None
     @std.Json(rename: "linux-x64-sig") linux_x64_sig: Option<ReleaseTarget> = .None
+    @std.Json(rename: "windows-x64") windows_x64: Option<ReleaseTarget> = .None
 }
 
 priv const LINUX_SIGNING_KEY: str = "MCowBQYDK2VwAyEADoTMBoPWXhP5a4iUct2A9AMmT5CtHwMiD+sE/iui2Wg="
@@ -35,6 +36,8 @@ priv fn clone_target(target: Option<ReleaseTarget>) -> Option<ReleaseTarget> {
 priv fn host_targets(targets: ReleaseTargets) -> HostTargets {
     if std.os.target() is .Linux {
         HostTargets { target: clone_target(targets.linux_x64), signature: clone_target(targets.linux_x64_sig) }
+    } else if std.os.target() is .Windows {
+        HostTargets { target: clone_target(targets.windows_x64), signature: .None }
     } else if std.os.target() is .MacOs {
         HostTargets { target: clone_target(targets.macos_arm64), signature: .None }
     } else {
@@ -43,7 +46,13 @@ priv fn host_targets(targets: ReleaseTargets) -> HostTargets {
 }
 
 priv fn host_target_label() -> str {
-    if std.os.target() is .Linux { "linux-x64" } else { "macos-arm64" }
+    if std.os.target() is .Linux {
+        "linux-x64"
+    } else if std.os.target() is .Windows {
+        "windows-x64"
+    } else {
+        "macos-arm64"
+    }
 }
 
 @derive(std.Json)
@@ -76,8 +85,16 @@ priv fn is_managed_prefix(exe: str) -> bool {
         || exe.starts_with("/sbin/")
 }
 
+priv fn is_managed_windows_prefix(path: str) -> bool {
+    if !(std.os.target() is .Windows) { return false }
+    let lower = std.text.ascii_lower_str(std.path.normalize_in(.Windows, path))
+    lower.contains("\\microsoft\\winget\\packages\\")
+        || lower.contains("\\scoop\\apps\\")
+        || lower.contains("\\programdata\\chocolatey\\")
+}
+
 priv fn is_managed_path(path: str) -> bool {
-    is_managed_prefix(path) || is_managed_prefix(std.path.normalize(path))
+    is_managed_prefix(path) || is_managed_prefix(std.path.normalize(path)) || is_managed_windows_prefix(path)
 }
 
 priv fn validate_exe_paths(invoked: str, raw_self: str, canonical: str) -> ExeResolution {
@@ -233,4 +250,9 @@ test "bloodshot.cli: is_valid_sha256 validates exact 64 hex characters" {
     assert !is_valid_sha256("g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
     assert !is_valid_sha256("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde\n")
     assert !is_valid_sha256("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde ")
+}
+
+test "bloodshot.cli: host target label names the current platform" {
+    let want = if std.os.target() is .Windows { "windows-x64" } else if std.os.target() is .Linux { "linux-x64" } else { "macos-arm64" }
+    assert host_target_label() == want
 }

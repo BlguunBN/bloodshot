@@ -135,3 +135,59 @@ test "bloodshot.cli: verify_sha256_file streams chunks without a subprocess" {
         assert !verify_sha256_file(dir, "big.bin", empty_sha)
     }
 }
+
+test "bloodshot.cli: windows archive allowlist rejects traversal and missing binaries" {
+    let good = "bloodshot.exe\nwgpu_native.dll\navcodec-62.dll\navformat-62.dll\navutil-60.dll\nswscale-9.dll\nswresample-6.dll\nvcruntime140.dll\nLICENSE\nTHIRD-PARTY-NOTICES.md\nFFmpeg-LICENSE.txt\n"
+    assert windows_archive_ok(good).is_none()
+    assert windows_archive_ok("bloodshot.exe\n../evil.dll\n").is_some()
+    assert windows_archive_ok("bloodshot.exe\nsub/wgpu_native.dll\n").is_some()
+    assert windows_archive_ok("wgpu_native.dll\navcodec-62.dll\n").is_some()
+    assert windows_archive_ok("bloodshot.exe\n").is_some()
+    assert windows_archive_ok("").is_some()
+    assert windows_bundle_entry_ok("avcodec-62.dll") && !windows_bundle_entry_ok("evil.exe")
+    assert windows_bundle_entry_ok("wgpu_native.dll") && !windows_bundle_entry_ok("wgpu_native.dll.evil.dll")
+}
+
+test "bloodshot.cli: install_windows_bundle swaps DLLs and executable and restores on failure" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("target")?
+        let root = std.sys.Fs.resolve("target")?
+        let .Some(dir) = make_temp_dir(root, ".bloodshot-win-bundle") else { assert false; return () }
+        defer { remove_tree_quiet(dir) }
+        let stage = std.path.join(dir, "stage")
+        let install = std.path.join(dir, "install")
+        std.sys.Fs.make_dir_all(stage)?
+        std.sys.Fs.make_dir_all(install)?
+        std.sys.Fs.write_atomic(std.path.join(stage, "bloodshot.exe"), "new-exe")?
+        std.sys.Fs.write_atomic(std.path.join(stage, "wgpu_native.dll"), "new-wgpu")?
+        std.sys.Fs.write_atomic(std.path.join(stage, "LICENSE"), "new-license")?
+        let exe = std.path.join(install, "bloodshot.exe")
+        std.sys.Fs.write_atomic(exe, "old-exe")?
+        std.sys.Fs.write_atomic(std.path.join(install, "wgpu_native.dll"), "old-wgpu")?
+        std.sys.Fs.write_atomic(std.path.join(install, "LICENSE"), "old-license")?
+        let first_bundle = WindowsBundle { stage_dir: stage.clone(), exe_dir: install.clone(), exe: exe.clone(), staged: std.path.join(stage, "bloodshot.exe") }
+        assert install_windows_bundle(first_bundle).is_none()
+        assert std.sys.Fs.read_text(exe)? == "new-exe"
+        assert std.sys.Fs.read_text(std.path.join(install, "wgpu_native.dll"))? == "new-wgpu"
+        assert std.sys.Fs.read_text(std.path.join(install, "LICENSE"))? == "new-license"
+        assert !std.sys.Fs.exists("${exe}.old")?
+
+        // A missing staged executable restores the previous image and rolled-back DLLs.
+        std.sys.Fs.write_atomic(std.path.join(stage, "wgpu_native.dll"), "newer-wgpu")?
+        let second_bundle = WindowsBundle { stage_dir: stage.clone(), exe_dir: install.clone(), exe: exe.clone(), staged: std.path.join(stage, "bloodshot.exe") }
+        assert install_windows_bundle(second_bundle).is_some()
+        assert std.sys.Fs.read_text(exe)? == "new-exe"
+        assert std.sys.Fs.read_text(std.path.join(install, "wgpu_native.dll"))? == "new-wgpu"
+        assert !std.sys.Fs.exists(std.path.join(install, "wgpu_native.dll.old"))?
+    }
+}
+
+test "bloodshot.cli: install root comparison folds Windows case and separators" {
+    if std.os.target() is .Windows {
+        assert same_install_root("C:\\Apps\\Bloodshot", "c:/apps/bloodshot")
+        assert !same_install_root("C:\\Apps\\Bloodshot", "C:\\Apps\\Other")
+    } else {
+        assert same_install_root("/opt/bloodshot", "/opt/bloodshot")
+        assert !same_install_root("/opt/bloodshot", "/opt/other")
+    }
+}

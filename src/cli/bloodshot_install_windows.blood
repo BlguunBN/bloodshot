@@ -1,0 +1,134 @@
+/// Windows self-update bundle checks and installation for `bloodshot.cli`: strict zip member
+/// allowlist, runtime DLL replacement, executable swap with rollback.
+namespace bloodshot.cli
+
+/// One extracted Windows release bundle and the direct install it replaces.
+priv struct WindowsBundle {
+    stage_dir: str
+    exe_dir: str
+    exe: str
+    staged: str
+}
+
+priv fn windows_bundle_entry_ok(name: str) -> bool {
+    if name == "bloodshot.exe" || name == "wgpu_native.dll" || name == "LICENSE" || name == "THIRD-PARTY-NOTICES.md" || name == "FFmpeg-LICENSE.txt" {
+        return true
+    }
+    if !name.ends_with(".dll") || name.contains("/") || name.contains("\\") || name.contains("..") {
+        return false
+    }
+    name.starts_with("avcodec-")
+        || name.starts_with("avformat-")
+        || name.starts_with("avutil-")
+        || name.starts_with("avfilter-")
+        || name.starts_with("avdevice-")
+        || name.starts_with("swscale-")
+        || name.starts_with("swresample-")
+        || name.starts_with("zlib")
+        || name.starts_with("vcruntime140")
+        || name.starts_with("msvcp140")
+        || name.starts_with("concrt140")
+        || name.starts_with("vccorlib140")
+}
+
+priv fn windows_archive_ok(listing: str) -> Option<str> {
+    let files = 0u64
+    let has_exe = false
+    let has_wgpu = false
+    for raw in listing.lines() {
+        let name = raw.trim()
+        if name.len() == 0 { continue }
+        if !windows_bundle_entry_ok(name) {
+            return .Some("unexpected entry '$name' in Windows release archive")
+        }
+        files += 1
+        if name == "bloodshot.exe" { has_exe = true }
+        if name == "wgpu_native.dll" { has_wgpu = true }
+    }
+    if files == 0 { return .Some("Windows release archive is empty") }
+    if !has_exe { return .Some("Windows release archive is missing bloodshot.exe") }
+    if !has_wgpu { return .Some("Windows release archive is missing wgpu_native.dll") }
+    .None
+}
+
+priv struct SwappedFile {
+    dst: str
+    backup: str
+    had_prev: bool
+}
+
+priv fn rollback_windows_swaps(swaps: Vec<SwappedFile>) needs { std.sys.Fs } {
+    let i = swaps.len()
+    while i > 0 {
+        i -= 1
+        if swaps[i].had_prev {
+            let _ = try { std.sys.Fs.rename(swaps[i].backup, swaps[i].dst)?; true } catch { std.sys.IoError { .. } => false }
+        } else {
+            let _ = try { std.sys.Fs.remove(swaps[i].dst)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+}
+
+priv fn clean_windows_backups(swaps: Vec<SwappedFile>) needs { std.sys.Fs } {
+    for i in 0..swaps.len() {
+        if swaps[i].had_prev {
+            let _ = try { std.sys.Fs.remove(swaps[i].backup)?; true } catch { std.sys.IoError { .. } => false }
+        }
+    }
+}
+
+priv fn swap_windows_file(src: str, dst: str, mut swaps: Vec<SwappedFile>) -> Option<str> needs { std.sys.Fs } {
+    let had_prev = try { std.sys.Fs.exists(dst)? } catch { std.sys.IoError { .. } => false }
+    let backup = "${dst}.old"
+    if had_prev {
+        let backed = try { std.sys.Fs.rename(dst, backup)?; true } catch { std.sys.IoError { .. } => false }
+        if !backed { return .Some("failed to back up '$dst'") }
+    }
+    let placed = try { std.sys.Fs.rename(src, dst)?; true } catch { std.sys.IoError { .. } => false }
+    if !placed {
+        if had_prev {
+            let _ = try { std.sys.Fs.rename(backup, dst)?; true } catch { std.sys.IoError { .. } => false }
+        }
+        return .Some("failed to replace '$dst'")
+    }
+    swaps.push(SwappedFile { dst: dst.clone(), backup, had_prev })
+    .None
+}
+
+/// Applies an extracted Windows release bundle to the install directory. Each existing
+/// DLL, notice file, and executable is backed up to `.old` before replacement so any
+/// mid-update failure restores the full previous install instead of leaving mixed ABIs.
+priv fn install_windows_bundle(bundle: WindowsBundle) -> Option<str>
+    needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let entries = try { std.sys.Fs.list(bundle.stage_dir)? } catch {
+        std.sys.IoError { .. } => return .Some("failed to list extracted release archive")
+    }
+    let swaps: Vec<SwappedFile> = []
+    for entry in entries {
+        let name = entry.name
+        if !name.ends_with(".dll") { continue }
+        let src = std.path.join_in(flavor, bundle.stage_dir, name)
+        let dst = std.path.join_in(flavor, bundle.exe_dir, name)
+        if swap_windows_file(src, dst, mut swaps) is .Some(_) {
+            rollback_windows_swaps(swaps)
+            return .Some("failed to replace $name in '${bundle.exe_dir}' (close any running Bloodshot process and retry)")
+        }
+    }
+    for doc in ["LICENSE", "THIRD-PARTY-NOTICES.md", "FFmpeg-LICENSE.txt"] {
+        let src = std.path.join_in(flavor, bundle.stage_dir, doc)
+        let present = try { std.sys.Fs.exists(src)? } catch { std.sys.IoError { .. } => false }
+        if !present { continue }
+        let dst = std.path.join_in(flavor, bundle.exe_dir, doc)
+        if swap_windows_file(src, dst, mut swaps) is .Some(_) {
+            rollback_windows_swaps(swaps)
+            return .Some("failed to replace $doc in '${bundle.exe_dir}'")
+        }
+    }
+    if swap_windows_file(bundle.staged, bundle.exe, mut swaps) is .Some(_) {
+        rollback_windows_swaps(swaps)
+        return .Some("failed to replace ${bundle.exe}")
+    }
+    clean_windows_backups(swaps)
+    .None
+}
