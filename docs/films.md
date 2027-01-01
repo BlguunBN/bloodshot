@@ -60,8 +60,11 @@ effective FPS), then play or pause according to `playing`. Expect an initial
 snapshot, updates on play, pause, seek and loop, and a refresh about every
 100 ms while playing. Slow frames can delay updates; inputs within one window
 poll share a snapshot. A paused, idle window does no writes. Normal close
-leaves `playing:false`; also stop audio if the film process exits unexpectedly.
+leaves `playing:false`. After publishing, a preview that encounters an error
+also tries to write `playing:false` at the latest frame. Stop audio on process
+exit too, since a crash or failed write can leave an older snapshot.
 
-Use a local path because writes are synchronous. A failed write ends preview
+Use a local path because writes are synchronous. For a filename beginning with
+`-`, pass `./-name` so it cannot be mistaken for an option. A failed write ends preview
 with a diagnostic. `--preview-state` requires explicit `--preview` and no other
 output mode. Omit it to disable file updates.

@@ -9,9 +9,14 @@ test "bloodshot.cli: playback state is opt-in and exclusive to explicit preview"
     }
     validate_preview_state(c)?
     assert c.preview_state is .Some("target/play.json")
+    let .Ok(dash) = parse_request(["--preview", "--preview-state", "./-name"]) else { assert false; return }
+    validate_preview_state(dash)?
+    assert dash.preview_state is .Some("./-name")
     let cases: Vec<Vec<str>> = [
         ["--preview-state", "state.json"],
         ["--preview", "--preview-state", " "],
+        ["--preview", "--preview-state", "--lint"],
+        ["--preview", "--preview-state", "-o"],
         ["--preview", "--preview-state", "state.json", "--lint"],
         ["--preview", "--preview-state", "state.json", "--render", "out.mp4"],
     ]
