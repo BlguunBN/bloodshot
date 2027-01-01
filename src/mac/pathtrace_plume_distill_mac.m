@@ -141,7 +141,7 @@ static bool distill_one(BsTrace *frame,const BsObject *source,const BsPlumeExt *
     // skip allocating fluid scratch grids, so never enable ae36 on coupled/impact
     // plumes. Single-plume aliases shared scratch; multi-plume retains pooled
     // per-slot coarse RGBA16F rest maps so subsequent solves cannot overwrite them.
-    bool want36=bs_plume_wants_ae36(sflags,rmode,coupled,curlDetail);
+    bool want36=bs_plume_wants_ae36(sflags,rmode,coupled,curlDetail) && !(source->lamp.y>0.f);
     if (want36) {
         if (sourceCount==1u) {
             bs_plume_release_rest36(sl);
@@ -165,7 +165,7 @@ static bool distill_one(BsTrace *frame,const BsObject *source,const BsPlumeExt *
                 fmaxf(0.f,age+shutter)/box.grid.w, 0.f, 0.f);
         }
     }
-    if (!bs_plume_expose(frame,sl,pi==0u,vertices,indices,box,age,shutter,err,cap)) {
+    if (!bs_plume_expose(frame,sl,pi==0u,vertices,indices,box,age,shutter,source->lamp.y,source->lamp.z,err,cap)) {
         bs_plume_slot_forget(slotIdx);
         return false;
     }
@@ -402,7 +402,7 @@ bool bs_trace_distill(BsTrace *frame,id<MTLBuffer> vertices,id<MTLBuffer> indice
         float resP=sources[pi]->detail.x;
         float sc=resP/simd_reduce_max(span);
         simd_float3 g=simd_make_float3(cells(span.x,sc),cells(span.y,sc),cells(span.z,sc));
-        bool retain36=(sourceCount>1u) && bs_plume_wants_ae36(sflags[pi],rmodes[pi],coupled[pi],sources[pi]->scatter.z);
+        bool retain36=(sourceCount>1u) && !(sources[pi]->lamp.y>0.f) && bs_plume_wants_ae36(sflags[pi],rmodes[pi],coupled[pi],sources[pi]->scatter.z);
         uint64_t b=plume_vram_bytes(g,sflags[pi],BsPlumeAnchors,retain36);
         totalBytes=(b>UINT64_MAX-totalBytes) ? UINT64_MAX : (totalBytes+b);
         if (resP>176.f || sourceCount>1u || coupled[pi]) checkDense=true;

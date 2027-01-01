@@ -458,8 +458,16 @@ static bool validate_plume(const BsObject *source,const BsAetherUni *fields,bool
     bool bounded=hasAirBox || hasOwnBox || pitch>0;
     bool velOk=isfinite(source->base.x) && isfinite(source->base.y) && isfinite(source->base.z) &&
         (source->base.x!=0.f || source->base.y!=0.f || source->base.z!=0.f);
+    float loopP=source->lamp.y, loopB=source->lamp.z;
+    if (!isfinite(loopP) || loopP<0.f || !isfinite(loopB) || loopB<0.f ||
+        (loopP==0.f && loopB!=0.f) ||
+        (loopP>0.f && (impact || loopB>loopP || 2.0*(double)loopP+(double)loopB>240.0))) {
+        bs_err_set(err,cap,"Scene3D plume loop_period_s must be > 0 (no D3 impact), loop_blend_s in [0, period], and 2*period+blend <= 240 s");
+        return false;
+    }
+    bool ageOk=isfinite(age) && (loopP>0.f || age+shutter<=240);
     if (!bounded || source->x.x<=0 || source->cone.x<=0 || source->cone.z<0 ||
-        source->optic.w<0 || source->optic.w>9 || !velOk || resolution<24 || resolution>maxRes || age+shutter>240) {
+        source->optic.w<0 || source->optic.w>9 || !velOk || resolution<24 || resolution>maxRes || !ageOk) {
         bs_err_set(err,cap,
             "Scene3D plume needs a box, positive radius and height, finite nonzero velocity, burst 0–9, "
             "24–176 legacy / 24–485 Metal AetherVol cells and age at most 240 s");

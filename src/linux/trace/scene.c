@@ -308,8 +308,14 @@ const char *pt_prepare(Scene *s,Input in,const Patch *pose,unsigned control) {
           return "invalid Scene3D vent drop or horizontal launch velocity";
         if (m.detail.w<0 || (m.detail.w && (!m.medium.y || !m.medium.z)))
           return "invalid Scene3D smoke trail duration, radius or extinction";
+        float loop_p=m.lamp.y, loop_b=m.lamp.z;
+        if (!isfinite(loop_p) || loop_p<0.f || !isfinite(loop_b) || loop_b<0.f ||
+            (loop_p==0.f && loop_b!=0.f) ||
+            (loop_p>0.f && (loop_b>loop_p || 2.0*(double)loop_p+(double)loop_b>240.0)))
+          return "invalid Scene3D plume loop_period_s or loop_blend_s";
+        bool age_ok=isfinite(m.cone.y) && (loop_p>0.f || m.cone.y+m.optic.y<=240);
         if ((!c[BS_CAM_AIR_BOX_ENABLED] && !m.finish.y) || m.x.x<=0 || m.cone.x<=0 || m.cone.z<0 || m.optic.w>9 || m.base.y<=0 ||
-            m.detail.x<24 || m.detail.x>176 || m.cone.y+m.optic.y>240 || !integer(m.cone.w,0,65535))
+            m.detail.x<24 || m.detail.x>176 || !age_ok || !integer(m.cone.w,0,65535))
           return "invalid Scene3D plume: need bounded air, positive height, radius and rise, 24-176 cells";
         plume=true;
       }

@@ -288,7 +288,8 @@ priv fn check_scene3d_lamp_ranges(p: [f32], base: u64, kind: f32, sss: bool, fra
         fail scene3d_mat_err(frame, k, "transmission=$lamp_w out of [0, 1]")
     }
     let dt = p[base + MAT_DIFFUSE_TRANSMISSION_SLOT]
-    if dt != 0.0 && kind != DRAW_KIND_SPOT && kind != DRAW_KIND_DIRECTIONAL && kind != DRAW_KIND_POINT_LIGHT {
+    if dt != 0.0 && kind != DRAW_KIND_SPOT && kind != DRAW_KIND_DIRECTIONAL && kind != DRAW_KIND_POINT_LIGHT &&
+        !(kind == DRAW_KIND_PLUME && p[base + PLUME_RESOLUTION] > 0.0) {
         if kind != DRAW_KIND_INSTANCE {
             fail scene3d_mat_err(frame, k, "diffuse_transmission=$dt requires ordinary instance (kind=$kind)")
         }
