@@ -265,7 +265,15 @@ case "$cmd" in
     (lock_compiler && frames_workspace && "$BLOOD" load . &&
       "$BLOOD" lint . --frozen &&
       "$BLOOD" test frames_tests.blood --engine vm --frozen)
-    if [[ $WINDOWS == 0 ]]; then
+    frames_need=""
+    frames_ready=0
+    if [[ $WINDOWS == 1 ]]; then
+      frames_need="FFmpeg 8+ with libx264 and ffprobe"
+      if command -v ffprobe >/dev/null && command -v ffmpeg >/dev/null &&
+         [[ "$(ffmpeg -v error -encoders)" == *" libx264 "* ]]; then
+        frames_ready=1
+      fi
+    else
       if [[ $OSTYPE == linux* ]]; then
         frames_pkgs=('libavfilter >= 11' freetype2)
         frames_need="FFmpeg 8+ with libx264, ffprobe and freetype2"
@@ -276,11 +284,14 @@ case "$cmd" in
       if command -v ffprobe >/dev/null && command -v ffmpeg >/dev/null &&
          command -v pkg-config >/dev/null && pkg-config --exists "${frames_pkgs[@]}" &&
          [[ "$(ffmpeg -v error -encoders)" == *" libx264 "* ]]; then
-        build_tool frames_parity
-        (cd "$ROOT" && "$TOOL_BIN")
-      else
-        echo "skipped movie integration tests (requires $frames_need)"
+        frames_ready=1
       fi
+    fi
+    if [[ $frames_ready == 1 ]]; then
+      build_tool frames_parity
+      (cd "$ROOT" && "$TOOL_BIN")
+    else
+      echo "skipped movie integration tests (requires $frames_need)"
     fi
 
     step "shot calculator and transport VM tests"

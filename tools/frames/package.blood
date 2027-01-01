@@ -27,5 +27,10 @@ Package {
             ld_flags: ["-L/usr/local/lib"]
             libs: ["avformat", "avcodec", "avutil", "avfilter", "freetype"]
         }
+        windows: Link {
+            c_sources: ["movie.c", "image_win.c"]
+            c_flags: ["-std=c17", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-D_CRT_SECURE_NO_WARNINGS"]
+            libs: ["avformat", "avcodec", "avutil", "avfilter", "swscale", "swresample"]
+        }
     } }
 }

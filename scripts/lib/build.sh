@@ -165,7 +165,7 @@ win_delayload_env() {
   if [[ -f "$bin_dir/wgpu_native.dll" ]]; then
     dlls+=("wgpu_native.dll")
   fi
-  for pat in 'avformat-*.dll' 'avcodec-*.dll' 'avutil-*.dll' 'swscale-*.dll' 'swresample-*.dll'; do
+  for pat in 'avformat-*.dll' 'avcodec-*.dll' 'avutil-*.dll' 'swscale-*.dll' 'swresample-*.dll' 'avfilter-*.dll'; do
     for f in "$bin_dir"/$pat; do
       [[ -f "$f" ]] || continue
       dlls+=("${f##*/}")
@@ -173,7 +173,7 @@ win_delayload_env() {
     done
   done
   if [[ $found_ff -eq 0 && ! -d "$bin_dir" ]]; then
-    dlls+=("wgpu_native.dll" "avformat-62.dll" "avcodec-62.dll" "avutil-60.dll" "swscale-9.dll")
+    dlls+=("wgpu_native.dll" "avformat-62.dll" "avcodec-62.dll" "avutil-60.dll" "swscale-9.dll" "avfilter-11.dll" "swresample-6.dll")
   fi
   for base in zlib1.dll zlib.dll; do
     [[ -f "$bin_dir/$base" ]] && dlls+=("$base")

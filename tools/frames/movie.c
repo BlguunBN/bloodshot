@@ -18,6 +18,48 @@
 #error "bloodshot frames needs FFmpeg 8 or newer"
 #endif
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+// The delay-loaded FFmpeg DLLs sit beside the checkout (target/win/bin). A dev build
+// publishes bloodshot-frames.exe into target/, so add that sibling directory to the
+// loader search before the first FFmpeg call; an installed bundle keeps them beside
+// the executable, where the loader already looks.
+void bloodshot_frames_win_init(void) {
+#ifdef _WIN32
+    static LONG done = 0;
+    if (InterlockedCompareExchange(&done, 1, 0) != 0) return;
+    enum { WIN_PATH_CAP = 4096 };
+    wchar_t *exe = (wchar_t *)malloc(WIN_PATH_CAP * sizeof(*exe));
+    wchar_t *dir = (wchar_t *)malloc(WIN_PATH_CAP * sizeof(*dir));
+    if (!exe || !dir) { free(exe); free(dir); return; }
+    const DWORD n = GetModuleFileNameW(NULL, exe, WIN_PATH_CAP);
+    if (n > 0 && n < WIN_PATH_CAP) {
+        wchar_t *slash = wcsrchr(exe, L'\\');
+        if (!slash) slash = wcsrchr(exe, L'/');
+        if (slash) {
+            *slash = L'\0';
+            if (_snwprintf(dir, WIN_PATH_CAP, L"%ls\\win\\bin", exe) > 0) {
+                dir[WIN_PATH_CAP - 1] = L'\0';
+                if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) {
+                    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                    if (!AddDllDirectory(dir)) SetDllDirectoryW(dir);
+                }
+            }
+        }
+    }
+    free(dir);
+    free(exe);
+#endif
+}
+
 typedef struct {
     AVFormatContext *input;
     AVStream *video, *audio;
@@ -140,6 +182,7 @@ uint64_t bloodshot_frames_open(const uint8_t *path, size_t n, uint64_t sound,
                                   uint64_t *meta, size_t fields) {
     if (!path || !n || n >= 4096 || memchr(path, 0, n) || !meta || fields != 8)
         return error("invalid movie path");
+    bloodshot_frames_win_init();
     char name[4096];
     memcpy(name, path, n);
     name[n] = 0;

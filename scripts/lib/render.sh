@@ -121,13 +121,9 @@ EOF
 }
 
 run_frames() {
-  if [[ $WINDOWS == 1 ]]; then
-    echo "bloodshot frames: use review on Windows" >&2
-    exit 1
-  fi
   EXAMPLE_NAME=bloodshot-frames
   EXAMPLE_ENTRY=frames.main
-  EXAMPLE_BIN="$ROOT/target/$EXAMPLE_NAME"
+  EXAMPLE_BIN="$ROOT/target/$EXAMPLE_NAME$BIN_SUFFIX"
   bloodshot_inputs=("$ROOT/tools/frames")
   if needs_rebuild "$EXAMPLE_BIN"; then compile_example cache >&2; fi
   export BLOODSHOT_FRAMES_FONT="$ROOT/assets/fonts/ibm-plex-mono-400.ttf"
