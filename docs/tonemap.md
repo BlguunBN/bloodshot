@@ -25,6 +25,10 @@ before linearization and preserves display rotation. FFmpeg 6.1.1 accepts
 numeric Dolby Vision and HDR Vivid types even though `ffmpeg -h filter=sidedata`
 omits their names.
 
+When ffprobe omits the ProRes stream range, conform requires every decoded
+frame to report limited range (`tv`). It also checks every SDR output frame.
+Other input codecs still require an explicit stream range.
+
 * Local MOV/MP4, one progressive square-pixel video (4:2:0 8/10-bit or
   4:2:2 10-bit), even dimensions 16–4096, quarter-turn rotation. Auxiliary
   data tracks and chapters are dropped. At most one MOV-compatible audio
