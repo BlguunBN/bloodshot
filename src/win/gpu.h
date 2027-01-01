@@ -55,10 +55,11 @@ typedef struct {
   uint64_t pad_len;
   uint32_t w, h;
   unsigned owner;
-  bool software, fxc, logged;
+  bool software, fxc, logged, lost;
   char adapter[256];
 } WinBridge;
 static _Thread_local WinBridge win = {.owner = UINT_MAX};
+extern void bs_compute_run_release_hooks(void);
 
 static size_t win_view_len(WGPUStringView s, size_t limit) {
   if (!s.data) return 0;
@@ -77,6 +78,7 @@ static void win_lost(WGPUDevice const *device, WGPUDeviceLostReason reason,
   if (reason == WGPUDeviceLostReason_Destroyed ||
       reason == WGPUDeviceLostReason_CallbackCancelled)
     return;
+  win.lost = true;
   bs_err_set(frame.error, sizeof frame.error, "Windows wgpu device lost");
   if (message.data && message.length != 0)
     win_message(frame.error, sizeof frame.error, message);
@@ -343,7 +345,21 @@ static bool win_open_d3d12(WinCandidate *d3d, char *err, size_t err_cap) {
   if (win_open_device(d3d, err, err_cap)) return true;
   return was_dxc && win_open_d3d12_fxc(err, err_cap);
 }
+static void win_release_frame(void);
+static void win_reset_device(void) {
+  bs_compute_run_release_hooks();
+  win_release_frame();
+  if (win.queue) wgpuQueueRelease(win.queue);
+  if (win.device) wgpuDeviceRelease(win.device);
+  if (win.instance) wgpuInstanceRelease(win.instance);
+  win.queue = NULL;
+  win.device = NULL;
+  win.instance = NULL;
+  win.software = win.fxc = win.logged = win.lost = false;
+  win.adapter[0] = 0;
+}
 static bool win_ensure(void) {
+  if (win.lost) win_reset_device();
   if (win.device && win.queue) { win_log_adapter(); return true; }
   WinBackendMode mode = WinBackend_Auto;
   if (!win_parse_backend(&mode)) return false;

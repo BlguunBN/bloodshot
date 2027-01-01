@@ -5,6 +5,13 @@
 #include <stdio.h>
 #include <stdatomic.h>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include "../../../win/compat.h"
 #else
 #include <pthread.h>
@@ -330,6 +337,18 @@ static const char *expose(Vulkan *v,VkDenoise *dn,Exposure *e,uint64_t owner,uns
   if (rows>65535*8) rows=65535*8;
   if (rows>8) rows&=~7u;
   unsigned submitted=0;
+#ifdef _WIN32
+  // Give Windows WDDM periodic preemption windows so long path-traced renders
+  // do not starve DWM/desktop compositing. Set BLOODSHOT_VK_PACE_MS=0 to opt out.
+  unsigned strips=0;
+  int pace_ms=1;
+  const char *pace_env=getenv("BLOODSHOT_VK_PACE_MS");
+  if (pace_env && pace_env[0]) {
+    int parsed=atoi(pace_env);
+    pace_ms=parsed<0 ? 0 : (parsed>50 ? 50 : parsed);
+  }
+  unsigned drain_every=v->asyncCompute ? 24u : 12u;
+#endif
   for (unsigned y=0;y<e->height;y+=rows) {
     unsigned h=rows<e->height-y ? rows : e->height-y;
     for (unsigned j=0;j<samples;j+=batch) {
@@ -354,6 +373,13 @@ static const char *expose(Vulkan *v,VkDenoise *dn,Exposure *e,uint64_t owner,uns
       BS_CHECK(bs_vk_submit(v));
       submitted++;
     }
+#ifdef _WIN32
+    strips++;
+    if (pace_ms>0 && y+h<e->height && (strips%drain_every)==0u) {
+      BS_VK(v->fn.WaitForFences(v->device,1,&v->fences[(v->submitted-1)%Ring],1,UINT64_MAX));
+      Sleep((DWORD)pace_ms);
+    }
+#endif
   }
   BS_VK(v->fn.WaitForFences(v->device,1,&v->fences[(v->submitted-1)%Ring],1,UINT64_MAX));
   size_t readback_bytes=0;

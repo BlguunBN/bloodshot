@@ -93,8 +93,17 @@ static const char *bs_project_label(uint32_t slot, const WCHAR *text, uint32_t l
         err = "cannot shape this label";
       for (uint32_t r = 0; !err && r < line.run_count; r++)
         if (line.runs[r].face != face) err = "missing glyph in requested face";
-      for (uint32_t i = 0; !err && i < line.glyph_count; i++)
-        if (!line.glyphs[i].gid) err = "missing glyph in requested face";
+      for (uint32_t i = 0; !err && i < line.glyph_count; i++) {
+        const BsShapeGlyph *g = &line.glyphs[i];
+        if (!g->gid) err = "missing glyph in requested face";
+        else if (width > 0 && g->run < line.run_count) {
+          BsInkSink ink;
+          if (bs_glyph_ink(line.runs[g->run].face, g->gid, line.runs[g->run].em, g->dx,
+                           g->dy, &ink) &&
+              (ink.maxx - ink.minx > 256.0f || ink.maxy - ink.miny > 256.0f))
+            err = "glyph exceeds the Windows text atlas cell; use a vector text animator";
+        }
+      }
       if (!err && width > 20 && line.width > width + 1 && !bs_has_glyph(face, 0x2026))
         err = "missing glyph for truncation ellipsis";
       bs_win_shape_free(&line);

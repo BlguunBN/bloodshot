@@ -77,14 +77,15 @@ priv fn vw_is_regular_file(path: str) -> bool needs { std.sys.Fs } {
 
 priv fn vw_push_target(mut out: Vec<WatchTarget>, path: str, is_root: bool) {
     if path.len == 0 { return }
+    let norm = std.path.normalize_in(std.path.host_flavor(), path)
     for t in mut out {
-        if t.path == path {
+        if t.path == norm {
             if is_root { t.is_root = true }
             return
         }
     }
     if out.len() >= VW_WATCH_MAX_FILES { return }
-    out.push(WatchTarget { path: path.clone(), is_root })
+    out.push(WatchTarget { path: norm, is_root })
 }
 
 priv fn vw_is_real_dir(path: str) -> bool needs { std.sys.Fs } {

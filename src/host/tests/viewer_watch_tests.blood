@@ -10,7 +10,11 @@ priv fn vw_watch_scratch(tag: str) -> str needs { std.sys.Fs } fails { std.sys.I
 }
 
 priv fn vw_watch_has(paths: [str], want: str) -> bool {
-    for i in 0..paths.len { if paths[i] == want { return true } }
+    let flavor = std.path.host_flavor()
+    let target = std.path.normalize_in(flavor, want)
+    for i in 0..paths.len {
+        if std.path.normalize_in(flavor, paths[i]) == target { return true }
+    }
     false
 }
 
@@ -219,7 +223,7 @@ test "bloodshot.viewer_watch: vw_watch_collect_targets_and_cap" {
         assert sp.len() == 2 && vw_watch_has(sp.view_of(), "$dir/standalone/part.blood")
 
         let bp = vw_watch_collect("binary", ViewerItem { target: "$dir/target/hero_bin" }, dir)
-        assert bp.len() == 1 && bp[0] == "$dir/target/hero_bin"
+        assert bp.len() == 1 && vw_watch_has(bp.view_of(), "$dir/target/hero_bin")
 
         std.sys.Fs.make_dir_all("$dir/src/studies/big")?
         for i in 0..260u64 { std.sys.write_text("$dir/src/studies/big/f_$i.blood", "x")? }
@@ -305,7 +309,11 @@ priv fn vw_watch_bytes_eq(a: [u8], b: [u8]) -> bool {
 }
 
 priv fn vw_watch_has_file(w: ViewerWatch, want: str) -> bool {
-    for i in 0..w.files.len() { if w.files[i].path == want { return true } }
+    let flavor = std.path.host_flavor()
+    let target = std.path.normalize_in(flavor, want)
+    for i in 0..w.files.len() {
+        if std.path.normalize_in(flavor, w.files[i].path) == target { return true }
+    }
     false
 }
 
