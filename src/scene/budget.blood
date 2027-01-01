@@ -1,9 +1,10 @@
 /// Default GPU instance budgets for Stage and the verifier.
 ///
-/// The desktop UI hosts grow instance buffers on demand. `Stage.layered_tri_limit`
+/// All desktop UI hosts grow triangle buffers on demand. Windows retains a fixed
+/// quad buffer, including the headless transparent clear. `Stage.layered_tri_limit`
 /// opts into larger triangle uploads on individual layers. ShaderStamp takes at most
 /// `BM_SH_MAX_RECTS` (256) 16-float rects a pass, and the runner refuses a larger pass.
-/// `bloodshot.verify` reads every evaluated frame through `Budget.from_frame` and fails `--lint`
+/// `bloodshot.verify` checks the encoded passes of every evaluated frame and fails `--lint`
 /// loudly (`gpu_cap_exceeded`) instead of letting a film clip on the GPU. `frame_buffers` reserves exactly these caps, so a frame up to
 /// the cap never grows a buffer inside the zero-allocation compose path.
 namespace bloodshot.gpu

@@ -8,15 +8,12 @@ pub fn project_mesh_count(stage: Stage, fb: ui.engine.FrameBuffers, pass: bloods
     if stage.layered_tri_limit.is_some() && stage.dropped != 0 {
         fail err(ErrorKind.Cli, "project frame dropped ${stage.dropped} draw(s)")
     }
-    let n = fb.tris.len()
-    if n <= bloodshot.gpu.GPU_MAX_TRIS { return 0 }
-    let index = match pass {
-        .Layer { index } => index
-        _ => fail err(ErrorKind.Cli, "base pass needs $n triangles, limit ${bloodshot.gpu.GPU_MAX_TRIS} per upload")
-    }
-    if layered_tri_violation(fb, index, stage.tri_limit()) is .Some(reason) {
+    if upload_violation(stage, fb, pass) is .Some(reason) {
         fail err(ErrorKind.Cli, reason)
     }
+    let n = fb.tris.len()
+    if n <= bloodshot.gpu.GPU_MAX_TRIS { return 0 }
+    let .Layer { index } = pass else { return 0 }
     let l = stage.layers[index]
     if mixed || l.node_lo != l.node_hi || l.light_lo != l.light_hi || l.tri_hi - l.tri_lo != n
         || l.image_lo != l.image_hi || l.shader_lo != l.shader_hi || fb.icons.len() != 0 || fb.runs.len() != 0

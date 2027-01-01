@@ -380,12 +380,76 @@ priv fn audit_scene_frame<Rig: Painter, T: ui.engine.TextSystem>(
         check_display_text(slot.f, st.audit.view.fb, st.audit.view, st.stage, theme, cfg, st.audit.audit_config, mut st.audit.tally, mut st.audit.defects)
     } else {
         check_display_text(slot.f, slot.fb, st.audit.view, st.stage, theme, cfg, st.audit.audit_config, mut st.audit.tally, mut st.audit.defects)
+        if std.os.target_os() == 2u8 && slot.fb.quads.len() >= bloodshot.gpu.GPU_MAX_QUADS {
+            st.audit.view.peak_tris = slot.fb.tris.len()
+            st.audit.view.pass_violation = upload_violation(st.stage, slot.fb, .All)
+        }
     }
-    if st.stage.layered_tri_limit.is_some() && !st.stage.layers.is_empty() {
+    if st.audit.view.layered || st.audit.view.pass_violation.is_some() {
         check_layered_gpu_budget(slot.f, slot.fb, st.stage, st.audit.view, mut st.audit.tally, mut st.audit.defects)
     } else {
         check_gpu_budget(slot.f, slot.fb, st.stage.shaders, st.stage.layers, mut st.audit.tally, mut st.audit.defects)
     }
+}
+
+/// The Windows headless target clears to opaque grey. A full-surface replacement
+/// at index zero already punches through it, including caller-supplied tints.
+priv fn covers_transparent_clear(q: ui.engine.QuadInst, w: f32, h: f32) -> bool {
+    if q.kind != ui.engine.QUAD_VIBRANCY || q.flags != 0u32 { return false }
+    let r = std.simd.f32x4.to_array(q.rect)
+    if !(r[0] <= 0.0 && r[1] <= 0.0 && r[0] + r[2] >= w && r[1] + r[3] >= h) { return false }
+    let c = std.simd.f32x4.to_array(q.clip)
+    if c[0] != 0.0 || c[1] != 0.0 || c[2] != 0.0 || c[3] != 0.0 { return false }
+    let rad = std.simd.f16x4.to_array(q.radii)
+    rad[0].to_f32() == 0.0 && rad[1].to_f32() == 0.0 && rad[2].to_f32() == 0.0 && rad[3].to_f32() == 0.0
+}
+
+@derive(Copy)
+priv enum TransparentClear {
+    Covered
+    Insert { slot: u64 }
+    Full
+}
+
+/// When the upload is full, shift only the prefix before a masked node's
+/// zero-size placeholder. No visible quad changes its position in paint order.
+priv fn transparent_clear_plan(quads: [ui.engine.QuadInst], w: f32, h: f32) -> TransparentClear {
+    let cap = bloodshot.gpu.GPU_MAX_QUADS
+    if quads.len > cap { return .Full }
+    if quads.len > 0 && covers_transparent_clear(quads[0], w, h) { return .Covered }
+    if quads.len < cap { return .Insert { slot: quads.len } }
+    for i in 0..quads.len {
+        let rect = std.simd.f32x4.to_array(quads[i].rect)
+        if rect[2] == 0.0 && rect[3] == 0.0 { return .Insert { slot: i } }
+    }
+    .Full
+}
+
+/// MacroLens splits only the base into two uploads. At exactly the cap, both
+/// have space for a clear if each receives at least one quad.
+priv fn clear_fits(quads: [ui.engine.QuadInst], w: f32, h: f32, split: bool) -> bool {
+    if quads.len < bloodshot.gpu.GPU_MAX_QUADS { return true }
+    if split && quads.len == bloodshot.gpu.GPU_MAX_QUADS {
+        let first = quads[0].flags & ui.engine.QUAD_OVERLAY
+        for q in quads {
+            if (q.flags & ui.engine.QUAD_OVERLAY) != first { return true }
+        }
+    }
+    !(transparent_clear_plan(quads, w, h) is .Full)
+}
+
+priv fn upload_violation(stage: Stage, fb: ui.engine.FrameBuffers, pass: bloodshot.gpu.LayerPass) -> Option<str> {
+    let layer = pass is bloodshot.gpu.LayerPass.Layer { .. }
+    if std.os.target_os() == 2u8 && !clear_fits(fb.quads.view_of(), stage.output.logical_w(), stage.output.logical_h(), !layer && stage.lens.is_active()) {
+        return .Some("Windows pass has ${fb.quads.len()} quads and needs a transparent clear (limit ${bloodshot.gpu.GPU_MAX_QUADS} including clear)")
+    }
+    if pass is .Layer { index } {
+        return layered_tri_violation(fb, index, stage.tri_limit())
+    }
+    if fb.tris.len() > bloodshot.gpu.GPU_MAX_TRIS {
+        return .Some("base pass tris ${fb.tris.len()} > ${bloodshot.gpu.GPU_MAX_TRIS}")
+    }
+    .None
 }
 
 /// Check the actual encoded layer in both capture and verification. The UI partitioner
@@ -424,11 +488,11 @@ priv fn check_layered_gpu_budget(
     }
     tally.gpu_peak = bloodshot.gpu.Budget.peak(tally.gpu_peak, b)
     let rest = bloodshot.gpu.Budget { tris: 0, ..b }
-    if av.tri_violation is .None && !rest.exceeded() { return }
+    if av.pass_violation is .None && !rest.exceeded() { return }
     tally.gpu_cap_exceeded += 1
     if defects.has_room() {
         let detail = ""
-        if av.tri_violation is .Some(reason) { detail.push(reason) }
+        if av.pass_violation is .Some(reason) { detail.push(reason) }
         let rest_desc = rest.describe()
         if rest_desc.len() > 0 {
             if detail.len() > 0 { detail.push(", ") }

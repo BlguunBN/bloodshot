@@ -212,6 +212,15 @@ test "bloodshot.gpu: verify aligns layered triangle budget with per-layer upload
         }), text, cfg)?
         assert mixed_over.gpu_cap_exceeded == mixed_over.frames_checked
 
+        let default_at_cap = verify_picture(layered_tri_scene(LayeredTriRig {
+            n_layers: 1, per_layer: 4095, base_tris: 0, limit: .None, mixed: true,
+        }), text, cfg)?
+        assert default_at_cap.gpu_cap_exceeded == 0 && default_at_cap.gpu_peak.tris == 4096
+        let default_over = verify_picture(layered_tri_scene(LayeredTriRig {
+            n_layers: 1, per_layer: 4096, base_tris: 0, limit: .None, mixed: true,
+        }), text, cfg)?
+        assert default_over.gpu_cap_exceeded == default_over.frames_checked && default_over.gpu_peak.tris == 4097
+
         let single_pass_over = verify_picture(layered_tri_scene(LayeredTriRig {
             n_layers: 0, per_layer: 0, base_tris: 4097, limit: .Some(6000), mixed: false,
         }), text, cfg)?

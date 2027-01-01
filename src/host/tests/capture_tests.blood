@@ -263,6 +263,32 @@ test "bloodshot.capture: dense clip and draw bands stay on the UI path within bu
     assert layered_tri_violation(fb, 0, n + 1).is_some()
 }
 
+test "bloodshot.capture: dense layer preflight reserves the Windows clear only when needed" {
+    let st = Stage.new(CompiledTimeline.empty(NS_PER_S))
+    let n = bloodshot.gpu.GPU_MAX_TRIS + 1
+    st.layered_tri_limit = .Some(n)
+    st.layers.push(bloodshot.gpu.LayerInst { tri_hi: n, ..bloodshot.gpu.LayerInst.zero() })
+    let pass = bloodshot.gpu.LayerPass.Layer { index: 0 }
+    let fb = bloodshot.gpu.frame_buffers()
+    let ink = ui.Color.from_rgb(0x20e060u32, 1.0)
+    let tri = ui.engine.tri_solid(8.0, 8.0, 40.0, 8.0, 8.0, 40.0, ink, 1.0, ui.engine.NO_CLIP, 0u32)
+    for _ in 0..n { fb.tris.push(tri) }
+    let q = ui.engine.quad(ui.Rect.new(1.0, 1.0, 5.0, 5.0), ui.Rect.zero(), ui.engine.QUAD_RECT,
+        0u32, 0.0, 0.0, ink, ink, 0.0, 0.0, 0.0, 1.0)
+    for _ in 0..bloodshot.gpu.GPU_MAX_QUADS { fb.quads.push(q) }
+    let windows = std.os.target_os() == 2u8
+    assert upload_violation(st, fb, pass).is_some() == windows
+    let rejected = try {
+        let _ = project_mesh_count(st, fb, pass, true)?
+        false
+    } catch { Error { kind, .. } => kind == ErrorKind.Cli }
+    assert rejected == windows
+    fb.quads[17] = ui.engine.quad(ui.Rect.zero(), ui.Rect.zero(), ui.engine.QUAD_RECT,
+        0u32, 0.0, 0.0, ui.Color.clear(), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0)
+    assert upload_violation(st, fb, pass).is_none()
+    assert project_mesh_count(st, fb, pass, true)? == 0
+}
+
 test "bloodshot.capture: mixed layer preserves the quad and triangle 4097 through the shutter" {
     provide { std.sys.SystemFs, ui.WindowHost, Host } {
         assert_tri_shutter_matches(ShutterTriWitness {
