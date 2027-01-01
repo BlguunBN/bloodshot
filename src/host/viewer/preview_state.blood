@@ -1,0 +1,42 @@
+/// Latest film scrubber position for an external audio player. The monotonic
+/// clock controls publication only; the snapshot uses the film's frame clock.
+namespace bloodshot
+
+priv fn preview_report_due(last: Option<u64>, now: u64, playing: bool, changed: bool) -> bool {
+    let .Some(sent) = last else { return true }
+    changed || (playing && now >= sent && now - sent >= 100_000_000u64)
+}
+
+priv fn write_preview_state(path: str, playing: bool, frame: u64, time_ns: u64) needs { std.sys.Fs } fails { Error } {
+    let text = "{\"playing\":${std.json.encode(playing)},\"frame\":$frame,\"time_ns\":$time_ns}\n"
+    try { std.sys.Fs.write_atomic(path, text)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Io, "cannot write --preview-state '$path'")
+    }
+}
+
+test "bloodshot.preview: initial snapshot, immediate transport changes and bounded playback updates" {
+    assert preview_report_due(.None, 0, false, false)
+    assert preview_report_due(.None, 0, true, false)
+    assert !preview_report_due(.Some(10), 100_000_009, true, false)
+    assert preview_report_due(.Some(10), 100_000_010, true, false)
+    assert !preview_report_due(.Some(10), 500_000_000, false, false)
+    assert preview_report_due(.Some(10), 11, false, true)
+    assert preview_report_due(.Some(10), 11, true, true)
+}
+
+test "bloodshot.preview: replace one JSON snapshot and surface failed writes" {
+    provide { std.sys.SystemFs } {
+        std.sys.Fs.make_dir_all("target")?
+        let path = "target/preview_state_test.json"
+        write_preview_state(path, true, 90, 1_500_000_000)?
+        assert std.sys.Fs.read_text(path)? == "{\"playing\":true,\"frame\":90,\"time_ns\":1500000000}\n"
+        write_preview_state(path, false, 0, 0)?
+        assert std.sys.Fs.read_text(path)? == "{\"playing\":false,\"frame\":0,\"time_ns\":0}\n"
+        let bad = "$path/state.json"
+        let message = try { write_preview_state(bad, true, 0, 0)?; "" } catch {
+            Error { kind, detail } => { assert kind == ErrorKind.Io; detail }
+        }
+        assert message.contains("--preview-state") && message.contains(bad)
+        std.sys.Fs.remove(path)?
+    }
+}
