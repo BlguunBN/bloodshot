@@ -96,6 +96,10 @@ test "bloodshot.preview_dump: overlay triangles stay in screen points when the c
     assert audit.draws[0].rect.x == 20.0 && audit.draws[0].rect.y == 15.0
     assert audit.draws[1].rect.x == 0.0 && audit.draws[1].rect.y == 0.0
     assert audit.draws[1].rect.w == 10.0 && audit.draws[1].rect.h == 10.0
+    // A shared authored edge cannot join triangles in different coordinate spaces.
+    let next = ui.engine.tri_solid(0.0, 0.0, 0.0, 10.0, -10.0, 0.0, ink, 1.0, ui.engine.NO_CLIP, 0u32)
+    assert layout_fan_link(st.tris[0], next)
+    assert !layout_fan_link(st.tris[1], next)
 }
 
 test "bloodshot.preview_dump: metadata-only triangle swap changes the untagged frame fingerprint" {
