@@ -115,7 +115,7 @@ export — and renders a single 1080p frame to `target/cup.png`. Run
 [Setup](docs/setup.md) installs the pinned Blood toolchain ([scripts/BLOOD_SHA](scripts/BLOOD_SHA))
 locally via [install-toolchain.sh](scripts/install-toolchain.sh) for `macos-arm64`,
 `linux-x86_64`, and `linux-arm64`. To build the standalone CLI locally, see the
-[standalone CLI section](docs/setup.md#standalone-cli-macos-arm64-and-linux-x86_64).
+[standalone CLI section](docs/setup.md#standalone-cli-macos-arm64-linux-x86_64-and-windows-x64).
 
 ## Model and light in 3D
 

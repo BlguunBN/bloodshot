@@ -45,6 +45,7 @@ if [[ "$TARGET" == "windows-x64" ]]; then
 
   CALLER_BLOOD_BIN="${BLOOD_BIN:-}"
   CALLER_BLOOD_STD_STORE="${BLOOD_STD_STORE:-}"
+  CALLER_BLOOD_CPU="${BLOOD_CPU:-}"
   if [[ ! -f "$ROOT/target/win/env.sh" ]]; then
     PS_EXE=""
     if command -v pwsh.exe >/dev/null 2>&1; then
@@ -61,6 +62,7 @@ if [[ "$TARGET" == "windows-x64" ]]; then
   source "$ROOT/target/win/env.sh"
   [[ -n "$CALLER_BLOOD_BIN" ]] && export BLOOD_BIN="$CALLER_BLOOD_BIN"
   [[ -n "$CALLER_BLOOD_STD_STORE" ]] && export BLOOD_STD_STORE="$CALLER_BLOOD_STD_STORE"
+  export BLOOD_CPU="${CALLER_BLOOD_CPU:-generic}"
   WINDOWS=1
   BIN_SUFFIX=".exe"
   # shellcheck source=scripts/resolve-blood.sh
@@ -325,6 +327,10 @@ if [[ "$TARGET" == "windows-x64" ]]; then
   if [[ -f "$ROOT/target/win/share/ffmpeg-flavor.txt" ]]; then
     ff_flavor="$(tr -d '[:space:]' < "$ROOT/target/win/share/ffmpeg-flavor.txt")"
     if [[ "$ff_flavor" == "gpl" ]]; then
+      if [[ "$CHANNEL" == "stable" && "${BLOODSHOT_ALLOW_GPL_ZIP:-0}" != "1" ]]; then
+        echo "package-cli.sh: refusing to package GPL FFmpeg DLLs for channel=$CHANNEL; re-run scripts/windows-setup.ps1 -FfmpegLicense lgpl (or set BLOODSHOT_ALLOW_GPL_ZIP=1 for local testing)" >&2
+        exit 1
+      fi
       echo "package-cli.sh: note: bundling GPL FFmpeg DLLs from target/win; re-run scripts/windows-setup.ps1 -FfmpegLicense lgpl for MIT-compatible redistribution" >&2
     fi
   fi
@@ -346,7 +352,7 @@ if [[ "$TARGET" == "windows-x64" ]]; then
   "$WIN_TAR" -a -cf "$(cygpath -w "$TMP_ZIP")" -C "$(cygpath -w "$STAGE_DIR")" "${entries[@]}"
   mv -f "$TMP_ZIP" "$OUT"
   TMP_ZIP=""
-  echo "Built $OUT ($got, channel=$STAMP_CHANNEL, ${#entries[@]} files)"
+  echo "Built $OUT ($got, channel=$STAMP_CHANNEL, cpu=$BLOOD_CPU, ${#entries[@]} files)"
   exit 0
 fi
 

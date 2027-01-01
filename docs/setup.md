@@ -1,7 +1,7 @@
 # Setup
 
 Use the repository launcher, `./scripts/bloodshot`, to build and render films. The
-[standalone CLI](#standalone-cli-macos-arm64-and-linux-x86_64) runs the viewer and manages its own updates.
+[standalone CLI](#standalone-cli-macos-arm64-linux-x86_64-and-windows-x64) runs the viewer and manages its own updates.
 
 ## Install from source
 

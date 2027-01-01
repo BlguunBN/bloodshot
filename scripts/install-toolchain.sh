@@ -190,33 +190,56 @@ download() {
 # One installer at a time. Publish complete directories on the same filesystem.
 mkdir -p "$ROOT/.toolchain"
 chmod go-w "$ROOT/.toolchain" 2>/dev/null || true
-STAGE="$ROOT/.toolchain/.install-${REV}"
-if ! mkdir "$STAGE" 2>/dev/null; then
-  # Git Bash mkdir -m fails after creating the directory on Windows, so an older
-  # run could leave STAGE behind without an owner. Remove only our own staging
-  # directory when its recorded setup process is gone.
-  owner="$(cat "$STAGE/owner" 2>/dev/null || true)"
+LOCK="$ROOT/.toolchain/.lock-${REV}"
+RECLAIM="$ROOT/.toolchain/.lock-${REV}.reclaim"
+RECLAIM_HELD=0
+LOCK_HELD=0
+STAGE=""
+TMP_DL=""
+cleanup() {
+  rm -rf ${STAGE:+"$STAGE"} ${TMP_DL:+"$TMP_DL"}
+  [[ $LOCK_HELD == 1 ]] && rm -rf "$LOCK"
+  [[ $RECLAIM_HELD == 1 ]] && rmdir "$RECLAIM" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+if mkdir "$LOCK" 2>/dev/null; then
+  LOCK_HELD=1
+else
+  # Serialize stale-lock recovery so concurrent runs cannot delete a newly acquired lock.
+  if ! mkdir "$RECLAIM" 2>/dev/null; then
+    echo "install-toolchain.sh: another setup is already running; check $LOCK" >&2
+    exit 1
+  fi
+  RECLAIM_HELD=1
+  owner="$(cat "$LOCK/owner" 2>/dev/null || true)"
   if [[ -z "$owner" ]]; then
     for _ in 1 2 3; do
       sleep 1
-      owner="$(cat "$STAGE/owner" 2>/dev/null || true)"
+      owner="$(cat "$LOCK/owner" 2>/dev/null || true)"
       [[ -n "$owner" ]] && break
     done
   fi
   if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
-    echo "install-toolchain.sh: another setup is already running (pid $owner); check $STAGE" >&2
+    echo "install-toolchain.sh: another setup is already running (pid $owner); check $LOCK" >&2
     exit 1
   fi
-  rm -rf "$STAGE" 2>/dev/null || true
-  if ! mkdir "$STAGE" 2>/dev/null; then
-    echo "install-toolchain.sh: check for another setup before removing $STAGE" >&2
+  rm -rf "$LOCK" 2>/dev/null || true
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    echo "install-toolchain.sh: check for another setup before removing $LOCK" >&2
     exit 1
   fi
+  LOCK_HELD=1
+  printf '%s\n' "$$" > "$LOCK/owner"
+  rmdir "$RECLAIM" 2>/dev/null || true
+  RECLAIM_HELD=0
 fi
+chmod 700 "$LOCK" 2>/dev/null || true
+printf '%s\n' "$$" > "$LOCK/owner"
+# Clean any legacy un-suffixed staging folder left by older runs now that we hold LOCK.
+rm -rf "$ROOT/.toolchain/.install-${REV}" 2>/dev/null || true
+STAGE="$(mktemp -d "$ROOT/.toolchain/.install-${REV}.XXXXXX")"
 chmod 700 "$STAGE" 2>/dev/null || true
-printf '%s\n' "$$" > "$STAGE/owner"
-TMP_DL=""
-trap 'rm -rf "$STAGE" ${TMP_DL:+"$TMP_DL"}' EXIT
 
 if [[ $COPY_PKG == 1 && ( -e "$ROOT/pkg" || -L "$ROOT/pkg" ) ]]; then
   if is_link_or_junction "$ROOT/pkg" || ! has_packages "$ROOT"; then

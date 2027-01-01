@@ -321,6 +321,7 @@ jobs:
           BLOODSHOT_VERSION: ${{ needs.plan.outputs.release-version }}
           BLOODSHOT_CHANNEL: ${{ needs.plan.outputs.channel }}
           BLOOD_CACHE_DIR: ${{ runner.temp }}/blood-cache
+          BLOOD_CPU: generic
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/unsigned"
