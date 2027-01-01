@@ -91,8 +91,11 @@ test "project.conform: HLG and PQ patches, Main10 HEVC, VFR, rotation, AAC and S
                 if !encoders.contains("libx265") { continue }
                 let encoder = parity_run_ffmpeg(["-hide_banner", "-h", "encoder=libx265"])?
                 if !encoder.contains("yuv420p10le") { continue }
+                // FFmpeg 9.1 can leave the HEVC primaries and transfer unspecified
+                // despite the output tags. Set BT.2020 / HLG / BT.2020 NCL in the VUI.
                 for arg in ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-profile:v", "main10", "-tag:v", "hvc1",
-                    "-crf", "10", "-x265-params", "pools=none:frame-threads=1:bframes=0:log-level=error"] {
+                    "-crf", "10", "-x265-params",
+                    "pools=none:frame-threads=1:bframes=0:log-level=error:colorprim=9:transfer=18:colormatrix=9"] {
                     encode.push(arg.clone())
                 }
             } else {
