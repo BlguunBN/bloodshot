@@ -26,9 +26,9 @@ priv fn advance_preview(mut frame: u64, total: u64, mut accum_ns: u64, step_ns: 
     looped
 }
 
-priv fn preview_report_due(last: Option<u64>, now: u64, playing: bool, changed: bool) -> bool {
+priv fn preview_report_due(last: Option<u64>, now: u64, playing: bool) -> bool {
     let .Some(sent) = last else { return true }
-    changed || (playing && now >= sent && now - sent >= 100_000_000u64)
+    playing && now >= sent && now - sent >= 100_000_000u64
 }
 
 priv fn report_preview(
@@ -38,7 +38,7 @@ priv fn report_preview(
     let changed = looped || input_frame != report.position.frame || position.playing != report.position.playing
     // Even a throttled tick or failed refresh determines where audio should stop.
     report.position = position
-    if preview_report_due(report.last_ns, now, position.playing, changed) {
+    if changed || preview_report_due(report.last_ns, now, position.playing) {
         write_preview_state(path, position)?
         report.last_ns = .Some(now)
     }
@@ -60,14 +60,12 @@ priv fn write_preview_state(path: str, p: PreviewPosition) needs { std.sys.Fs } 
     }
 }
 
-test "bloodshot.preview: initial snapshot, immediate transport changes and bounded playback updates" {
-    assert preview_report_due(.None, 0, false, false)
-    assert preview_report_due(.None, 0, true, false)
-    assert !preview_report_due(.Some(10), 100_000_009, true, false)
-    assert preview_report_due(.Some(10), 100_000_010, true, false)
-    assert !preview_report_due(.Some(10), 500_000_000, false, false)
-    assert preview_report_due(.Some(10), 11, false, true)
-    assert preview_report_due(.Some(10), 11, true, true)
+test "bloodshot.preview: initial snapshot and bounded playback updates" {
+    assert preview_report_due(.None, 0, false)
+    assert preview_report_due(.None, 0, true)
+    assert !preview_report_due(.Some(10), 100_000_009, true)
+    assert preview_report_due(.Some(10), 100_000_010, true)
+    assert !preview_report_due(.Some(10), 500_000_000, false)
 }
 
 test "bloodshot.preview: replace one JSON snapshot and surface failed writes" {
