@@ -1,0 +1,265 @@
+/// Nocturne. A slow push-in watches an oxblood lacquer bowl and a brass orb under a warm key, a cold rim and drifting haze.
+/// 100 mm per scene unit, synthesized room bed, riser and impact. Try --params, then --set ember=1.4 or --set glaze=0.3.
+namespace bloodshot.nocturne
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+
+priv const RIM: bloodshot.Profile3D = bloodshot.Profile3D { radius: 1.051, height: 1.275 }
+priv const ORB_RADIUS: f32 = 0.17
+
+priv fn bowl() -> bloodshot.Mesh3D {
+    // Recessed base, bearing foot, exterior, round lip, interior and floor.
+    bloodshot.Mesh3D.lathe([
+        p(0.0, 0.064), p(0.48, 0.064), p(0.52, 0.048), p(0.54, 0.003)
+        p(0.55, 0.0), p(0.61, 0.0), p(0.62, 0.008), p(0.627, 0.077)
+        p(0.66, 0.114), p(0.733, 0.16), p(0.815, 0.26), p(0.90, 0.40)
+        p(0.97, 0.59), p(1.011, 0.82), p(1.036, 1.06), RIM
+        p(1.049, 1.287), p(1.042, 1.297), p(1.028, 1.304), p(1.013, 1.302)
+        p(1.002, 1.294), p(0.996, 1.28), p(0.979, 1.061), p(0.95, 0.83)
+        p(0.901, 0.61), p(0.839, 0.45), p(0.758, 0.33), p(0.672, 0.255)
+        p(0.56, 0.204), p(0.41, 0.179), p(0.27, 0.172), p(0.0, 0.172)
+    ], 144)
+}
+
+priv const DURATION_MS: u64 = 3200
+priv const DRIFT_MS: u64 = 3000
+priv const DRIFT_START_MS: u64 = 120
+priv const KEY_X: f64 = -2.55
+priv const KEY_WIDTH: f64 = 1.7
+priv const COAT_ROUGHNESS: f64 = 0.11
+priv const EMBER: f64 = 1.0
+priv const GLINT_MS: u64 = 1500
+priv const EMBER_MS: u64 = 2600
+
+@derive(Copy)
+priv struct Settings {
+    drift_ms: u64
+    key_x: f32
+    key_width: f32
+    glaze: f32
+    ember: f32
+}
+
+priv fn controls(mut params: bloodshot.FilmParams) -> Settings fails { bloodshot.Error } {
+    let drift = params.time_ms(bloodshot.TimeParam {
+        name: "drift", domain: .Camera, default_ms: DRIFT_START_MS, min_ms: 0, max_ms: 600
+        duration_ms: .Some(DRIFT_MS), help: "Start of the camera drift"
+    })?
+    let key_x = params.float(bloodshot.FloatParam {
+        name: "key_x", domain: .Look, initial: KEY_X, min: -5.0, max: 5.0
+        help: "Left or right position of the key in scene units"
+    })?
+    let width = params.float(bloodshot.FloatParam {
+        name: "key_width", domain: .Look, initial: KEY_WIDTH, min: 0.5, max: 6.0
+        help: "Width of the key in scene units, at fixed flux"
+    })?
+    let glaze = params.float(bloodshot.FloatParam {
+        name: "glaze", domain: .Look, initial: COAT_ROUGHNESS, min: 0.05, max: 0.8
+        help: "Coat roughness of the lacquer bowl"
+    })?
+    let ember = params.float(bloodshot.FloatParam {
+        name: "ember", domain: .Look, initial: EMBER, min: 0.3, max: 2.0
+        help: "Intensity of the warm key light"
+    })?
+    Settings {
+        drift_ms: drift, key_x: key_x.to_f32(), key_width: width.to_f32()
+        glaze: glaze.to_f32(), ember: ember.to_f32()
+    }
+}
+
+@derive(Copy)
+pub struct Table {
+    priv settings: Settings
+    priv bowl: bloodshot.MeshId
+    priv metal: bloodshot.MeshId
+    priv orb: bloodshot.MeshId
+    priv sweep: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+}
+
+priv fn drift(t: f32, start: f32) -> f32 {
+    bloodshot.ease_at(bloodshot.Ease.Bezier { x1: 0.42, y1: 0.0, x2: 0.16, y2: 1.0 },
+                      ui.clamp01((t - start) / bloodshot.secs(bloodshot.ms(DRIFT_MS))))
+}
+
+priv fn camera(t: f32, start: f32) -> bloodshot.Camera3D {
+    let u = drift(t, start)
+    let eye = v(-2.85 + 2.02*u, 1.24 + 0.72*u, 6.55 - 3.18*u)
+    // Aim through the silhouette but focus on the nearest rim.
+    let aim = v(0.05*u, 0.63 + 0.33*u, 0.0)
+    let forward = aim.sub(eye).unit()
+    let radial = v(eye.x, 0.0, eye.z).unit()
+    let lip = radial.mul(1.024).add(v(0.0, 1.30, 0.0))
+    let distance = lip.sub(eye).dot(forward)
+    bloodshot.Camera3D.photograph(eye, aim, distance, 0.24, 0.47 + 0.11*u, 4.8 - 1.9*u)
+}
+
+priv fn expose(table: Table, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D, u: f32) {
+    let ember = table.settings.ember
+    let warm = v(235.0, 142.0, 70.0).mul(ember * (0.72 + 0.36*u))
+    let cold = v(46.0, 108.0, 158.0).mul(0.55 + 0.75*u)
+    s.begin_shutter(open, close, bloodshot.Trace3D {
+        spp: 40u32, bounces: 6u32, sample_key: .Some(409u64)
+        denoise_passes: 3u32, coverage_filter: 0.62, firefly_limit: 16.0
+        environment: v(0.010, 0.014, 0.028), exposure: 1.22
+        fog: bloodshot.Fog {
+            density: 0.022, height_falloff: 0.45, base_y: 0.0, start_m: 1.0
+            max_opacity: 0.38, color: v(0.035, 0.048, 0.082)
+        }
+    })
+    let lacquer = bloodshot.Material3D {
+        albedo: v(0.165, 0.052, 0.040), roughness: 0.36, base_ior: 1.50
+        clearcoat: 0.62, coat_roughness: table.settings.glaze, coat_ior: 1.52
+    }
+    s.instance(table.bowl, bloodshot.Transform3D {}, lacquer)
+    let foot = bloodshot.Transform3D.at(v(0.0, 0.055, 0.0))
+    s.instance(table.metal, foot, bloodshot.Material3D {
+        albedo: v(0.82, 0.52, 0.20), metallic: 1.0, roughness: 0.19
+    })
+    let gilding = bloodshot.Material3D {
+        albedo: v(0.80, 0.47, 0.18), metallic: 1.0, roughness: 0.10
+    }
+    s.instance(table.orb, bloodshot.Transform3D.at(v(1.10, ORB_RADIUS, 0.58)), gilding)
+    s.instance(table.sweep, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.018, 0.021, 0.030), roughness: 0.52
+    })
+    let up = v(0.0, 1.0, 0.0)
+    let target = v(0.0, 0.82, 0.0)
+    s.area_light(table.card, v(table.settings.key_x, 3.85, 2.25), target, up, table.settings.key_width, 3.4, warm)
+    s.area_light(table.card, v(2.75, 3.25, -1.05), target, up, 0.72, 3.0, cold)
+    s.area_light(table.card, v(-1.70, 1.45, 3.40), v(0.0, 0.62, 0.0), up, 2.6, 1.6, v(28.0, 20.0, 14.0).mul(0.7 + 0.3*u))
+    s.area_light(table.card, v(0.80, 1.80, -3.20), v(0.0, 1.10, -6.0), up, 2.4, 2.8, v(34.0, 44.0, 72.0).mul(0.5 + 0.7*u))
+}
+
+impl bloodshot.Painter for Table {
+    fn draw(r: Table, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("still life", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let start = bloodshot.secs(bloodshot.ms(r.settings.drift_ms))
+            let open = camera(t, start)
+            let close = camera(t + stage.shutter_s, start)
+            expose(r, mut stage.scene3d, open, close, drift(t, start))
+
+            // Project four points from the lathe profile only during a CPU scout.
+            if stage.scouting {
+                let finder = open.finder(stage.canvas.w / stage.canvas.h)
+                stage.subject("Rim", finder, [
+                    bloodshot.v3(-RIM.radius, RIM.height, 0.0), bloodshot.v3(RIM.radius, RIM.height, 0.0)
+                    bloodshot.v3(0.0, RIM.height, -RIM.radius), bloodshot.v3(0.0, RIM.height, RIM.radius)
+                ])
+            }
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.12, bloom_threshold: 1.25, bloom_intensity: 0.065
+                bloom_radius_px: 24.0, halation_intensity: 0.075, halation_threshold: 1.15
+                vignette: 0.20, ca_px: 0.55, grain: 0.005, grain_seed: (sample.t_ns / 41_666_667u64).to_u32()
+                grain_size_px: 1.5, grain_chroma: 0.15
+            })
+        }
+    }
+}
+
+priv fn cue(ms: u64) -> f64 { bloodshot.secs(bloodshot.ms(ms)).to_f64() }
+
+priv fn fade_edges(mut track: audio.sfx.Track, in_frames: u64, out_frames: u64) {
+    let frames = track.frames()
+    let fi = std.num.min(in_frames, frames)
+    for i in 0..fi {
+        let u = i.to_f64() / fi.to_f64()
+        let g = (u * u * (3.0 - 2.0 * u)).to_f32()
+        let k = i * 2
+        track.samples[k] = track.samples[k] * g
+        track.samples[k + 1] = track.samples[k + 1] * g
+    }
+    let fo = std.num.min(out_frames, frames)
+    for j in 0..fo {
+        let u = j.to_f64() / fo.to_f64()
+        let g = (u * u * (3.0 - 2.0 * u)).to_f32()
+        let k = (frames - 1 - j) * 2
+        track.samples[k] = track.samples[k] * g
+        track.samples[k + 1] = track.samples[k + 1] * g
+    }
+}
+
+priv fn scene(settings: Settings, path: Option<str>) -> bloodshot.Scene<Table> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let table = Table {
+        settings,
+        bowl: g.add(bowl()), metal: g.add(bloodshot.Mesh3D.ring(0.611, 0.644, 0.037, 0.006, 144))
+        orb: g.add(bloodshot.Mesh3D.icosphere(ORB_RADIUS, 4))
+        sweep: g.add(bloodshot.Mesh3D.cyclorama(30.0, 10.0, -8.0, 3.6, 12.0))
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Dusk")
+    seq.seek(bloodshot.ms(GLINT_MS))
+    let _ = seq.beat("Glint")
+    seq.seek(bloodshot.ms(EMBER_MS))
+    let _ = seq.beat("Ember")
+    seq.seek(bloodshot.ms(DURATION_MS))
+    let clips: Vec<bloodshot.AudioClip> = match path {
+        .Some(wav) => {
+            let track = audio.sfx.Track.new(bloodshot.ms(DURATION_MS), 48000u32)
+            track.add_studio_bed(cue(DURATION_MS), 55.0, -38.0)
+            track.add_anticipation_riser(cue(GLINT_MS), 0.9, -24.0)
+            track.add_cinema_impact(cue(GLINT_MS), 0.72, -9.0)
+            track.add_harmonic_tick(cue(GLINT_MS), audio.sfx.HARMONIC_D6, 0.24, -19.0)
+            track.add_harmonic_tick(cue(GLINT_MS + 640), audio.sfx.HARMONIC_A5, -0.30, -23.0)
+            track.add_harmonic_tick(cue(EMBER_MS), audio.sfx.HARMONIC_D5, 0.10, -22.0)
+            fade_edges(mut track, 9600u64, 15360u64)
+            bloodshot.write_wav_i16(wav, track.master_clean(-20.0, -2.5))?
+            [bloodshot.AudioClip.single(wav)]
+        }
+        .None => []
+    }
+    bloodshot.Scene<Table> {
+        title: "Nocturne", duration_ns: bloodshot.ms(DURATION_MS), rig: move table, geometry: move g
+        spec: bloodshot.CanvasSpec.hd1080p60(), tl: seq.compile_timeline()?, audio: clips
+    }
+}
+
+priv fn default_settings() -> Settings {
+    Settings {
+        drift_ms: DRIFT_START_MS
+        key_x: KEY_X.to_f32()
+        key_width: KEY_WIDTH.to_f32()
+        glaze: COAT_ROUGHNESS.to_f32()
+        ember: EMBER.to_f32()
+    }
+}
+
+/// Build Nocturne with its default parameter values and synthesized soundtrack.
+pub fn nocturne_scene() -> bloodshot.Scene<Table> needs { std.sys.Fs } fails { bloodshot.Error } {
+    scene(default_settings(), .Some("target/nocturne.wav"))?
+}
+
+/// Run Nocturne with explicit film CLI arguments, writing its synthesized WAV to a temp file
+/// only when the requested command uses audio.
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let parsed = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        let params = parsed
+        params.apply_cli_overrides()?
+        let settings = controls(mut params)?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() {
+            return bloodshot.run_scene_cli(scene(settings, .None)?, opts)
+        }
+        let tmp_dir = std.sys.temp_dir()
+        let (pid, nonce) = std.sys.Fs.temp_seed("nocturne")
+        let wav = std.path.join_in(std.path.host_flavor(), tmp_dir, "bloodshot-nocturne-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(scene(settings, .Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Nocturne: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}
