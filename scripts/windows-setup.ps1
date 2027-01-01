@@ -96,6 +96,30 @@ function Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Ok([string]$msg)   { Write-Host "    ok   $msg" -ForegroundColor Green }
 function Warn([string]$msg) { Write-Host "    warn $msg" -ForegroundColor Yellow }
 
+function Remove-Tree([string]$path) {
+    if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path)) { return }
+    try {
+        Remove-Tree $path
+        return
+    } catch {}
+    $full = [System.IO.Path]::GetFullPath($path)
+    $empty = Join-Path ([System.IO.Path]::GetTempPath()) ("bloodshot-rm-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $empty | Out-Null
+    try {
+        # /XJ prevents robocopy from descending into directory junctions or symlinks outside $full.
+        & "$env:WINDIR\System32\robocopy.exe" $empty $full /MIR /XJ /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+    } finally {
+        Remove-Item -LiteralPath $empty -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $path) {
+        try {
+            $extPath = if ($full.StartsWith('\\?\')) { $full } else { "\\?\$full" }
+            [System.IO.Directory]::Delete($extPath, $true)
+        } catch {
+            Remove-Tree $path
+        }
+    }
+}
 function Find-First([string[]]$candidates) {
     foreach ($c in $candidates) {
         if ([string]::IsNullOrWhiteSpace($c)) { continue }
@@ -261,7 +285,7 @@ function Get-VerifiedArchive([string]$url, [string]$dest, [string]$sha256, [stri
                             $ok = $true
                         }
                     } finally {
-                        if (Test-Path -LiteralPath $ghDir) { Remove-Item -LiteralPath $ghDir -Recurse -Force }
+                        if (Test-Path -LiteralPath $ghDir) { Remove-Tree $ghDir }
                     }
                 }
             }
@@ -282,7 +306,7 @@ function Get-VerifiedArchive([string]$url, [string]$dest, [string]$sha256, [stri
 }
 
 function Expand-WithTar([string]$archive, [string]$destDir, [string[]]$members = @()) {
-    if (Test-Path -LiteralPath $destDir) { Remove-Item -LiteralPath $destDir -Recurse -Force }
+    if (Test-Path -LiteralPath $destDir) { Remove-Tree $destDir }
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
     $argsList = @('-xf', $archive, '-C', $destDir)
     if ($members -and $members.Count -gt 0) {
@@ -393,7 +417,7 @@ function Test-ValidPkgDir([string]$pkgDir) {
 }
 
 function Stage-PkgSnapshot([string]$srcPkg, [string]$dstPkg) {
-    if (Test-Path -LiteralPath $dstPkg) { Remove-Item -LiteralPath $dstPkg -Recurse -Force }
+    if (Test-Path -LiteralPath $dstPkg) { Remove-Tree $dstPkg }
     New-Item -ItemType Directory -Force -Path $dstPkg | Out-Null
     foreach ($d in $PkgTopDirs) {
         $sd = Join-Path $srcPkg $d
@@ -404,7 +428,7 @@ function Stage-PkgSnapshot([string]$srcPkg, [string]$dstPkg) {
     }
     foreach ($u in $PkgUnusedDirs) {
         $up = Join-Path $dstPkg $u
-        if (Test-Path -LiteralPath $up) { Remove-Item -LiteralPath $up -Recurse -Force }
+        if (Test-Path -LiteralPath $up) { Remove-Tree $up }
     }
     # Match scripts/install-toolchain.sh: strip upstream test batches and test_deps.
     foreach ($m in $PkgMembers) {
@@ -801,7 +825,7 @@ if (-not [string]::IsNullOrWhiteSpace($ZlibRoot)) {
             Expand-WithTar $zlibTar $zlibX
         }
         $zlibObjDir = Join-Path $Src "zlib-$ZlibVersion-obj"
-        if (Test-Path -LiteralPath $zlibObjDir) { Remove-Item -LiteralPath $zlibObjDir -Recurse -Force }
+        if (Test-Path -LiteralPath $zlibObjDir) { Remove-Tree $zlibObjDir }
         New-Item -ItemType Directory -Force -Path $zlibObjDir | Out-Null
 
         $hadInc = Test-Path -LiteralPath 'Env:INCLUDE'
@@ -963,13 +987,13 @@ if ($stdSrc) {
         }
         if ($needCopy) {
             $storeTmp = "$Store.tmp.$PID"
-            if (Test-Path -LiteralPath $storeTmp) { Remove-Item -LiteralPath $storeTmp -Recurse -Force }
+            if (Test-Path -LiteralPath $storeTmp) { Remove-Tree $storeTmp }
             Copy-Dir $stdSrc $storeTmp
             if (-not (Test-Path -LiteralPath (Join-Path $storeTmp 'sysroot.k2'))) {
-                Remove-Item -LiteralPath $storeTmp -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Tree $storeTmp
                 throw "windows-setup: copied std-store is missing sysroot.k2"
             }
-            if (Test-Path -LiteralPath $Store) { Remove-Item -LiteralPath $Store -Recurse -Force }
+            if (Test-Path -LiteralPath $Store) { Remove-Tree $Store }
             Move-Item -LiteralPath $storeTmp -Destination $Store -Force
             Ok "std-store $reason -> $Store"
         } else {
@@ -1032,12 +1056,12 @@ if ($NoPkg) {
                 if (Test-ReparsePoint $pkgRoot) {
                     throw 'windows-setup: refusing to delete pkg/ junction'
                 }
-                Remove-Item -LiteralPath $pkgRoot -Recurse -Force
+                Remove-Tree $pkgRoot
             }
             Move-Item -LiteralPath $pkgStage -Destination $pkgRoot -Force
         } finally {
             if (Test-Path -LiteralPath $pkgStage) {
-                Remove-Item -LiteralPath $pkgStage -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Tree $pkgStage
             }
         }
         Ok "pkg/ staged ($($PkgTopDirs.Count) dirs, $($PkgMembers.Count) package.blood members, real copy)"
