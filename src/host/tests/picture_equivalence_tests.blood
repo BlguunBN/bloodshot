@@ -1,0 +1,200 @@
+/// #643 experiment. Compare two live evaluations in the same immutable CPU renderer
+/// context (one process, same overrides, opaque full-frame BGRA8, no auxiliary outputs).
+/// No persistence: each geometry bank must still belong to its evaluation.
+namespace bloodshot
+
+priv fn static_picture_packet(s: Scene3D) -> bool {
+    if !s.fixed_samples || s.temporal.is_some() || !(s.patch.state is .Idle)
+        || s.lens_skipped || s.sun_caustics || pass_reveal_active(s.pass_reveal)
+        || s.spheres.data.len() != 0 || s.spheres.ext.len() != 0
+        || s.spheres.materials.len() != 0 || s.spheres.spans.len() != 0
+        || s.mat_exts.data.len() != 0 || s.mat_exts.ext_of_draw.len() != 0
+        || s.mat_exts.mediums.len() != 0 { return false }
+    static_draw_stream(s.params.view_of(), s.endpoint_motion)
+}
+
+priv fn static_draw_stream(p: [f32], endpoints: bool) -> bool {
+    if p.len < CAM_WORDS + INST_WORDS || (p.len - CAM_WORDS) % INST_WORDS != 0
+        || p[CAM_HISTORY_COUNT] != 0.0 || p[CAM_HISTORY_EXTRA] != 0.0 { return false }
+    // begin_shutter marks even equal endpoints as moving. Plain begin leaves
+    // close tan-half-FOV zero. Compare the remaining camera fields in either case.
+    for i in 0..8 {
+        if i == 3 && !endpoints && p[CAM_CLOSE_TAN_HALF_FOV] == 0.0 { continue }
+        if p[i].to_bits() != p[CAM_CLOSE_EYE_X + i].to_bits() { return false }
+    }
+    if p[11] != p[CAM_CLOSE_LENS_RADIUS] || p[68] != p[CAM_CLOSE_ROLL_DEG] { return false }
+    for i in 0..((p.len - CAM_WORDS) / INST_WORDS) {
+        let base = CAM_WORDS + i * INST_WORDS
+        let kind = p[base + INST_KIND]
+        if kind != DRAW_KIND_INSTANCE && kind != DRAW_KIND_STUDIO_LIGHT { return false }
+        if p[base + INST_CLOSE + 15] != 0.0 { return false }
+    }
+    true
+}
+
+priv fn bare_picture(h: EvalHarness) -> bool {
+    let c = h.stage.output
+    if c.deep || c.trace_detail != 1u32 || c.temporal_merge != 0u8 || c.temporal_loop
+        || c.shutter_deg != 0u16 || c.shutter_samples != 1u8 || h.stage.shutter_s != 0.0
+        || h.stage.scouting || h.stage.dropped != 0 || h.stage.layer_open
+        || h.stage.shaders.len() != 0 || h.stage.layers.len() != 0 || h.stage.lens.is_active()
+        || h.stage.videos.len() != 0 || h.stage.exr_plate.handle != 0 || h.stage.cards.params.len() > 4
+        || h.stage.puppets.jobs.len() != 0 || h.stage.puppets.failure.is_some()
+        || h.stage.particle_queue.active() { return false }
+    h.fb.quads.len() == 0 && h.fb.tris.len() == 0 && h.fb.images.len() == 0
+        && h.fb.icons.len() == 0 && h.fb.runs.len() == 0 && h.fb.glyphs.len() == 0
+        && h.fb.strokes.len() == 0 && static_picture_packet(h.stage.scene3d)
+}
+
+priv fn equal_picture_words(a: [f32], b: [f32]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len {
+        if a[i].to_bits() != b[i].to_bits() { return false }
+    }
+    true
+}
+
+priv fn same_cpu_picture(a: EvalHarness, ga: Geometry3D, b: EvalHarness, gb: Geometry3D) -> bool {
+    if !bare_picture(a) || !bare_picture(b) { return false }
+    let x = a.stage.output
+    let y = b.stage.output
+    if x.width_px != y.width_px || x.height_px != y.height_px || x.fps != y.fps
+        || (x.theme is .Dark) != (y.theme is .Dark) || x.scale != y.scale { return false }
+    let left = cinema_packet(a.stage.cinema, x.height_px.to_f32())
+    let right = cinema_packet(b.stage.cinema, y.height_px.to_f32())
+    if a.stage.cinema.enabled() != b.stage.cinema.enabled()
+        || a.stage.cinema.grain_seed != b.stage.cinema.grain_seed { return false }
+    same_picture_inputs(
+        a.stage.scene3d.params.view_of(), left.params[0..left.count], ga,
+        b.stage.scene3d.params.view_of(), right.params[0..right.count], gb,
+    )
+}
+
+priv fn same_picture_inputs(
+    a: [f32], grade_a: [f32], ga: Geometry3D,
+    b: [f32], grade_b: [f32], gb: Geometry3D,
+) -> bool {
+    if !equal_picture_words(a, b) || !equal_picture_words(grade_a, grade_b) { return false }
+    // Same generation and lengths can describe different meshes rebuilt for another cut.
+    ga.map_count == gb.map_count && ga.maps == gb.maps && ga.spans == gb.spans
+        && ga.indices == gb.indices && equal_picture_words(ga.vertices.view_of(), gb.vertices.view_of())
+}
+
+@derive(Copy)
+priv struct PicturePose {
+    priv panel: MeshId
+    priv map: Map3D
+    priv pause: u64
+    priv key: Option<u64> = .Some(191u64)
+}
+
+impl Painter for PicturePose {
+    fn draw(r: PicturePose, sample: Sample, mut st: Stage, mut view: ui.View<PreviewMsg>) {
+        view.stack("plate", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let x = (if sample.frame > r.pause { sample.frame - r.pause } else { 0u64 }).to_f32() * 0.125
+            let cam = Camera3D { eye: v3(x, 0.0, 4.0), target: v3(0.0, 0.0, 0.0), fov_y_deg: 40.0, focus_distance: 4.0 }
+            st.scene3d.begin_shutter(cam, cam, Trace3D { sample_key: r.key, spp: 2u32 })
+            st.scene3d.instance(r.panel, Transform3D {}, Material3D { albedo_map: r.map })
+            st.set_cinema_grade(bloodshot.gpu.CinemaGrade { vignette: 0.16 })
+        }
+    }
+}
+
+priv fn picture_cut(pause: u64) -> Scene<PicturePose> fails { Error } {
+    let g = Geometry3D {}
+    let panel = g.add(Mesh3D.panel())
+    let map = g.image(1u32, 1u32, [24u8, 32u8, 40u8, 255u8])?
+    let spec = CanvasSpec {
+        width_px: EvenPx(96u32), height_px: EvenPx(54u32), fps: Fps(24u32), scale: .OneX
+        shutter_deg: ShutterDeg(0u16), shutter_samples: SubSamples(1u8)
+    }
+    Scene<PicturePose> {
+        title: "Plate", spec, duration_ns: NS_PER_S, tl: CompiledTimeline.empty(NS_PER_S)
+        rig: PicturePose { panel, map, pause }, geometry: move g, audio: []
+    }
+}
+
+test "bloodshot.capture: shifted evaluated CPU pictures require exact geometry, sampling and grade" {
+    let a = picture_cut(3)?
+    let b = picture_cut(0)?
+    let x = EvalHarness.new(a)
+    let y = EvalHarness.new(b)
+    x.frame(a, frame_to_ns(7, a.spec.fps))
+    y.frame(b, frame_to_ns(4, b.spec.fps))
+    assert same_cpu_picture(x, a.geometry, y, b.geometry)
+    y.frame(b, frame_to_ns(5, b.spec.fps))
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    y.frame(b, frame_to_ns(4, b.spec.fps))
+    b.geometry.vertices[0] += 0.125
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    b.geometry.vertices[0] = a.geometry.vertices[0]
+    b.geometry.indices[0] = b.geometry.indices[0] ^ 1u32
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    b.geometry.indices[0] = a.geometry.indices[0]
+    b.geometry.spans[0] = b.geometry.spans[0] ^ 1u32
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    b.geometry.spans[0] = a.geometry.spans[0]
+    let last = b.geometry.maps.len() - 1
+    b.geometry.maps[last] = b.geometry.maps[last] ^ 1u32
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    b.geometry.maps[last] = a.geometry.maps[last]
+    assert same_cpu_picture(x, a.geometry, y, b.geometry)
+    y.stage.cinema.vignette = 0.2
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    y.stage.cinema.vignette = x.stage.cinema.vignette
+    y.stage.cinema.grain_seed = 1u32
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    b.rig.key = .Some(192u64)
+    y.frame(b, frame_to_ns(4, b.spec.fps))
+    assert bare_picture(y) && y.stage.scene3d.params[CAM_SAMPLE_TICK] == 192.0
+    assert !same_cpu_picture(x, a.geometry, y, b.geometry)
+    b.rig.key = .None
+    y.frame(b, frame_to_ns(4, b.spec.fps))
+    assert !bare_picture(y)
+}
+
+test "bloodshot.capture: even identical packets cannot admit history, motion or extra passes" {
+    let cut = picture_cut(0)?
+    let h = EvalHarness.new(cut)
+    h.frame(cut, 0)
+    assert bare_picture(h)
+    h.stage.scene3d.temporal = .Some(Temporal3D { frame: 0 })
+    assert !bare_picture(h)
+    h.stage.scene3d.temporal = .None
+    h.stage.scene3d.params[CAM_HISTORY_COUNT] = 1.0
+    assert !bare_picture(h)
+    h.stage.scene3d.params[CAM_HISTORY_COUNT] = 0.0
+    h.stage.output.temporal_merge = 1u8
+    assert !bare_picture(h)
+    h.stage.output = cut.spec
+    h.stage.output.shutter_deg = ShutterDeg(180u16)
+    assert !bare_picture(h)
+    h.stage.output = cut.spec
+    h.stage.output.shutter_samples = SubSamples(2u8)
+    assert !bare_picture(h)
+    h.stage.output = cut.spec
+    h.stage.output.deep = true
+    assert !bare_picture(h)
+    h.stage.output = cut.spec
+    h.stage.scene3d.patch.state = .Ready
+    assert !bare_picture(h)
+    h.stage.scene3d.patch.state = .Idle
+    h.stage.scene3d.params[CAM_CLOSE_EYE_X] += 1.0
+    assert !bare_picture(h)
+    h.frame(cut, 0)
+    h.stage.scene3d.params[CAM_WORDS + INST_CLOSE + 15] = 1.0
+    assert !bare_picture(h)
+    h.frame(cut, 0)
+    h.stage.scene3d.mat_exts.mediums.push(1u32)
+    assert !bare_picture(h)
+    h.frame(cut, 0)
+    h.stage.exr_plate.handle = 1
+    assert !bare_picture(h)
+    h.frame(cut, 0)
+    assert bare_picture(h)
+    h.fb.quads.push(ui.engine.quad(
+        ui.Rect.new(0.0, 0.0, 8.0, 8.0), ui.Rect.zero(), ui.engine.QUAD_RECT, 0u32,
+        0.0, 0.0, ui.Color.from_rgb(0xFFFFFFu32, 1.0), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0,
+    ))
+    assert !bare_picture(h)
+}

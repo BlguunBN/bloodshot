@@ -298,6 +298,44 @@ test "hero: Celadon default scene constructor builds for golden checks" {
     assert sc.duration_ns == ms(2000)
 }
 
+// Move only the painter clock. Evaluation still assigns the sampling tick from
+// the destination frame. This exercises the real cup, two lights and grade.
+@derive(Copy)
+priv struct CeladonTrim {
+    priv table: bloodshot.celadon.Table
+}
+
+impl Painter for CeladonTrim {
+    fn draw(r: CeladonTrim, sample: Sample, mut stage: Stage, mut view: ui.View<PreviewMsg>) {
+        let shifted = Sample { t_ns: sample.t_ns + ms(125), ..sample }
+        Painter.draw(r.table, shifted, mut stage, mut view)
+    }
+}
+
+test "hero: Celadon fixed sampling survives a three-frame painter time shift" {
+    let original = bloodshot.celadon.celadon_scene()?
+    let spec = CanvasSpec {
+        width_px: EvenPx(96u32), height_px: EvenPx(54u32), fps: Fps(24u32), scale: .OneX
+        shutter_deg: ShutterDeg(0u16), shutter_samples: SubSamples(1u8)
+    }
+    original.spec = spec
+    let source = bloodshot.celadon.celadon_scene()?
+    let trim = Scene<CeladonTrim> {
+        title: "Trim", spec, duration_ns: source.duration_ns - ms(125), audio: []
+        rig: CeladonTrim { table: source.rig }
+        tl: CompiledTimeline.empty(source.duration_ns - ms(125))
+    }
+    std.mem.swap(mut trim.geometry, mut source.geometry)
+    let a = EvalHarness.for_spec(original.tl, spec)
+    let b = EvalHarness.new(trim)
+    for f in 0u64..9u64 {
+        let old = if f < 3 { f } else { f + 3 }
+        a.frame(original, frame_to_ns(old, spec.fps))
+        b.frame(trim, frame_to_ns(f, spec.fps))
+        assert same_cpu_picture(a, original.geometry, b, trim.geometry)
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn sample_dsl_props_hot(stage: Stage, p: Prop, rp: RectProp, cp: ColorProp) -> f32 {
     let acc: f32 = 0.0
