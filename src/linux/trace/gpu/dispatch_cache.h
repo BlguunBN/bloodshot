@@ -61,7 +61,6 @@ static SharedCache *cache_get(WGPUDevice device) {
   if (sc->device!=device) { cache_clear(sc); sc->device=device; }
   return sc;
 }
-#ifndef _WIN32
 typedef struct BufNode {
   Scene *scene;
   TraceBuffers *buf;
@@ -103,7 +102,6 @@ static void dispatch_release_tls(void) {
     }
   }
 }
-#endif
 
 static uint64_t capability(const Exposure *e) {
   const World *w=e->world;

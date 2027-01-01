@@ -279,9 +279,21 @@ done:
   return g;
 }
 #else
+enum { WinMaxReleaseHooks=8 };
+static _Thread_local void (*win_release_hooks[WinMaxReleaseHooks])(void);
+static _Thread_local unsigned win_release_count;
 static bool is_lost(Compute *) { return false; }
 static bool take_uncaptured(Compute *) { return false; }
-void bs_compute_on_release(void (*)(void)) {}
+void bs_compute_on_release(void (*fn)(void)) {
+  if (!fn) return;
+  for (unsigned i=0;i<win_release_count;i++)
+    if (win_release_hooks[i]==fn) return;
+  if (win_release_count<WinMaxReleaseHooks) win_release_hooks[win_release_count++]=fn;
+}
+void bs_compute_run_release_hooks(void) {
+  for (unsigned i=0;i<win_release_count;i++)
+    if (win_release_hooks[i]) win_release_hooks[i]();
+}
 #endif
 uint32_t bs_compute_max_texture_2d(void) {
   Compute *g=bs_compute();

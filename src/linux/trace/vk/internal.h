@@ -92,7 +92,8 @@ typedef struct {
   VkPhysicalDeviceMemoryProperties memory;
   VkDeviceSize maxAllocation;
   unsigned allocations;
-  bool software;
+  unsigned queueFamily;
+  bool software, asyncCompute;
   Api fn;
   VkDevice device;
   VkQueue queue;

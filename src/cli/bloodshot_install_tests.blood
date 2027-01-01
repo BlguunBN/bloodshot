@@ -145,6 +145,7 @@ test "bloodshot.cli: windows archive allowlist rejects traversal and missing bin
     assert windows_archive_ok("bloodshot.exe\n").is_some()
     assert windows_archive_ok("").is_some()
     assert windows_bundle_entry_ok("avcodec-62.dll") && !windows_bundle_entry_ok("evil.exe")
+    assert windows_bundle_entry_ok("wgpu_native.dll") && !windows_bundle_entry_ok("wgpu_native.dll.evil.dll")
 }
 
 test "bloodshot.cli: install_windows_bundle swaps DLLs and executable and restores on failure" {
@@ -171,11 +172,13 @@ test "bloodshot.cli: install_windows_bundle swaps DLLs and executable and restor
         assert std.sys.Fs.read_text(std.path.join(install, "LICENSE"))? == "new-license"
         assert !std.sys.Fs.exists("${exe}.old")?
 
-        // A missing staged executable restores the previous image.
+        // A missing staged executable restores the previous image and rolled-back DLLs.
         std.sys.Fs.write_atomic(std.path.join(stage, "wgpu_native.dll"), "newer-wgpu")?
         let second_bundle = WindowsBundle { stage_dir: stage.clone(), exe_dir: install.clone(), exe: exe.clone(), staged: std.path.join(stage, "bloodshot.exe") }
         assert install_windows_bundle(second_bundle).is_some()
         assert std.sys.Fs.read_text(exe)? == "new-exe"
+        assert std.sys.Fs.read_text(std.path.join(install, "wgpu_native.dll"))? == "new-wgpu"
+        assert !std.sys.Fs.exists(std.path.join(install, "wgpu_native.dll.old"))?
     }
 }
 

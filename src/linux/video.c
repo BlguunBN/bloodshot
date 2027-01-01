@@ -169,8 +169,9 @@ static bool open_movie(Movie *m, const char *path, uint64_t *meta) {
   int fd = bs_media_open_read(path);
   if (fd < 0) return false;
   int64_t length = _filelengthi64(fd);
-  uint8_t *buf = av_malloc(65536);
-  if (buf) m->io = avio_alloc_context(buf, 65536, 0, (void *)(intptr_t)fd, movie_read, NULL, movie_seek);
+  enum { WIN_AVIO_BUF = 262144 };
+  uint8_t *buf = av_malloc(WIN_AVIO_BUF);
+  if (buf) m->io = avio_alloc_context(buf, WIN_AVIO_BUF, 0, (void *)(intptr_t)fd, movie_read, NULL, movie_seek);
   if (!m->io) {
     av_free(buf);
     bs_media_close(fd);

@@ -59,17 +59,25 @@ static bool supported(Vulkan *v,VkPhysicalDevice gpu) {
   return ok;
 }
 
-static bool family(Vulkan *v,VkPhysicalDevice gpu,unsigned *which) {
+static bool family(Vulkan *v,VkPhysicalDevice gpu,unsigned *which,bool *async_compute) {
   uint32_t n=0;
   v->fn.GetPhysicalDeviceQueueFamilyProperties(gpu,&n,NULL);
   VkQueueFamilyProperties *queues=calloc(n,sizeof *queues);
   if (!queues) return false;
   v->fn.GetPhysicalDeviceQueueFamilyProperties(gpu,&n,queues);
-  unsigned i=0;
-  while (i<n && !(queues[i].queueFlags&VK_QUEUE_COMPUTE_BIT)) i++;
+  unsigned dedicated=n,fallback=n;
+  for (unsigned i=0;i<n;i++) {
+    if (!(queues[i].queueFlags&VK_QUEUE_COMPUTE_BIT)) continue;
+    if (fallback==n) fallback=i;
+    if (!(queues[i].queueFlags&VK_QUEUE_GRAPHICS_BIT) && dedicated==n) {
+      dedicated=i;
+      break;
+    }
+  }
   free(queues);
-  *which=i;
-  return i<n;
+  if (dedicated<n) { *which=dedicated; *async_compute=true; return true; }
+  if (fallback<n) { *which=fallback; *async_compute=false; return true; }
+  return false;
 }
 
 static const char *choose(Vulkan *v,VkPhysicalDevice gpu,bool allow_integrated,bool force,unsigned *index) {
@@ -97,7 +105,8 @@ static const char *choose(Vulkan *v,VkPhysicalDevice gpu,bool allow_integrated,b
                          VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
   if ((format.optimalTilingFeatures&requiredImage)!=requiredImage)
     return "Vulkan requires linearly filterable RGBA32F images";
-  if (!family(v,gpu,index)) return "no Vulkan compute queue";
+  bool async_compute=false;
+  if (!family(v,gpu,index,&async_compute)) return "no Vulkan compute queue";
   VkPhysicalDeviceBufferDeviceAddressFeatures address={
     .sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
   VkPhysicalDeviceAccelerationStructureFeaturesKHR accel={
@@ -120,7 +129,13 @@ static const char *choose(Vulkan *v,VkPhysicalDevice gpu,bool allow_integrated,b
   props.pNext=&maintenance;
   v->fn.GetPhysicalDeviceProperties2(gpu,&props);
   v->maxAllocation=maintenance.maxMemoryAllocationSize;
+#ifdef _WIN32
+  // Moderate queue priority on Windows WDDM so DWM and desktop apps keep
+  // scheduling headroom when sharing the discrete GPU.
+  float priority=0.5f;
+#else
   float priority=1;
+#endif
   VkDeviceQueueCreateInfo q={.sType=VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
     .queueFamilyIndex=*index,.queueCount=1,.pQueuePriorities=&priority};
   VkDeviceCreateInfo dev={.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,.pNext=&query,
@@ -131,6 +146,8 @@ static const char *choose(Vulkan *v,VkPhysicalDevice gpu,bool allow_integrated,b
   v->gpu=gpu;
   v->properties=*p;
   v->software=!hardware;
+  v->asyncCompute=async_compute;
+  v->queueFamily=*index;
   v->fn.GetPhysicalDeviceMemoryProperties(gpu,&v->memory);
   return NULL;
 }
@@ -183,8 +200,9 @@ const char *bs_vk_device(Vulkan *v,bool force) {
     BS_VK(v->fn.CreateFence(v->device,&fence,NULL,&handle));
     v->fences[i]=handle;
   }
-  if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: vulkan %s, driver %u, VK_KHR_ray_query\n",
-                                            v->properties.deviceName,v->properties.driverVersion);
+  if (getenv("BLOODSHOT_GPU_INFO")) fprintf(stderr,"trace: vulkan %s, driver %u, queue=%u (%s), VK_KHR_ray_query\n",
+                                            v->properties.deviceName,v->properties.driverVersion,
+                                            v->queueFamily,v->asyncCompute ? "async-compute" : "graphics+compute");
   return NULL;
 }
 

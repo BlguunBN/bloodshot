@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,6 +125,37 @@ static unsigned char *read_font_file(const char *path) {
     return data;
 }
 
+typedef struct {
+    char path[4096];
+    unsigned char *ttf;
+    stbtt_fontinfo info;
+    bool loaded;
+} CachedWinFont;
+
+static _Thread_local CachedWinFont g_win_font;
+
+static bool load_cached_font(const char *font_path, stbtt_fontinfo *out_info) {
+    if (g_win_font.loaded && strcmp(g_win_font.path, font_path) == 0) {
+        *out_info = g_win_font.info;
+        return true;
+    }
+    unsigned char *ttf = read_font_file(font_path);
+    if (!ttf) return false;
+    stbtt_fontinfo info;
+    const int offset = stbtt_GetFontOffsetForIndex(ttf, 0);
+    if (offset < 0 || !stbtt_InitFont(&info, ttf, offset)) {
+        free(ttf);
+        return false;
+    }
+    free(g_win_font.ttf);
+    g_win_font.ttf = ttf;
+    g_win_font.info = info;
+    snprintf(g_win_font.path, sizeof(g_win_font.path), "%s", font_path);
+    g_win_font.loaded = true;
+    *out_info = info;
+    return true;
+}
+
 uint64_t bloodshot_frames_label(const uint8_t *path, size_t n, const uint8_t *text, size_t len,
                                 uint64_t width, uint64_t points, uint8_t *pixels, size_t capacity) {
     if (!path || !n || n >= 4096 || memchr(path, 0, n) || !text || !len || len >= FRAMES_MAX_TEXT ||
@@ -140,14 +172,11 @@ uint64_t bloodshot_frames_label(const uint8_t *path, size_t n, const uint8_t *te
     memcpy(font_path, path, n);
     font_path[n] = 0;
 
-    unsigned char *ttf = read_font_file(font_path);
-    if (!ttf) return 0;
-
     stbtt_fontinfo info;
     uint64_t ok = 0;
     unsigned char *bitmap = NULL;
-    const int offset = stbtt_GetFontOffsetForIndex(ttf, 0);
-    if (offset < 0 || !stbtt_InitFont(&info, ttf, offset)) goto done;
+    size_t bitmap_cap = 0;
+    if (!load_cached_font(font_path, &info)) goto done;
 
     const float scale = stbtt_ScaleForPixelHeight(&info, (float)points);
     int ascent = 0;
@@ -202,9 +231,14 @@ uint64_t bloodshot_frames_label(const uint8_t *path, size_t n, const uint8_t *te
         const int bw = ix1 - ix0;
         const int bh = iy1 - iy0;
         if (bw > 0 && bh > 0) {
-            bitmap = (unsigned char *)realloc(bitmap, (size_t)bw * (size_t)bh);
-            if (!bitmap) goto done;
-            memset(bitmap, 0, (size_t)bw * (size_t)bh);
+            const size_t need = (size_t)bw * (size_t)bh;
+            if (need > bitmap_cap) {
+                unsigned char *next = (unsigned char *)realloc(bitmap, need);
+                if (!next) goto done;
+                bitmap = next;
+                bitmap_cap = need;
+            }
+            memset(bitmap, 0, need);
             stbtt_MakeGlyphBitmapSubpixel(&info, bitmap, bw, bh, bw, scale, scale, shift_x, 0.0f, glyph);
             blend_alpha(bitmap, bw, bh, (int64_t)whole + (int64_t)ix0, baseline_y + (int64_t)iy0, pixels, w);
         }
@@ -218,7 +252,6 @@ uint64_t bloodshot_frames_label(const uint8_t *path, size_t n, const uint8_t *te
 
 done:
     free(bitmap);
-    free(ttf);
     return ok;
 }
 

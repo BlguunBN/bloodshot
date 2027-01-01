@@ -518,18 +518,14 @@ const char *pt_gpu(Scene *s,Exposure *e,bool *active) {
     }
     if (!g->device) return g->error;
   }
-#ifndef _WIN32
   bs_compute_on_release(dispatch_release_tls);
-#endif
   uint64_t key=capability(e);
   if (!s->device) {
     s->device=calloc(1,sizeof(TraceBuffers));
-#ifndef _WIN32
     if (s->device) {
       BufNode *node=malloc(sizeof *node);
       if (node) { *node=(BufNode){.scene=s,.buf=s->device,.next=tls_bufs}; tls_bufs=node; }
     }
-#endif
   }
   if (layout.paged) key|=Paged;
   err=s->device ? trace(g,s->device,key,e,&layout,s->reveal.mode!=0u) : "cannot allocate wgpu path state";

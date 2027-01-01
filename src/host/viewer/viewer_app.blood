@@ -20,6 +20,7 @@ priv struct ViewerRuntime {
     worker: WorkerChild = worker_new(), build: BuildJob = build_job_new(), watch: ViewerWatch = ViewerWatch {}
     remote: ViewerRemote = ViewerRemote {}
     content_dirty: bool = false, ui_dirty: bool = true, state_dirty: bool = true, force_reload: bool = false, reload_in_place: bool = false
+    catalog_loaded: bool = false
     pending_shot_id: Option<str> = .None, pending_shot_path: Option<str> = .None
     pending_rev_png: Option<str> = .None, pending_rev_toast: Option<str> = .None
 }
@@ -518,10 +519,12 @@ pub fn run_viewer_cli_args(args: Vec<str>) -> u8
 
     let pid = std.sys.Process.pid()
     let rem = ViewerRemote { host: opts.remote_host.clone(), cwd: opts.remote_cwd.clone() }
-    let s = ViewerState { win_w: opts.width.to_f32(), win_h: opts.height.to_f32(), watching: opts.watch, remote_host: opts.remote_host.clone(), catalog: catalog_scan(".") }
+    let has_initial_target = opts.playlist_path.len > 0 || opts.open_path.len > 0 || (opts.compare_a.len > 0 && opts.compare_b.len > 0)
+    let initial_catalog: Vec<CatalogEntry> = if has_initial_target { [] } else { catalog_scan(".") }
+    let s = ViewerState { win_w: opts.width.to_f32(), win_h: opts.height.to_f32(), watching: opts.watch, remote_host: opts.remote_host.clone(), catalog: move initial_catalog }
     viewer_apply_search(mut s)
     let env_spp = va_parse_env_spp(std.sys.Env.var("BLOOD_VIEW_SPP") ?? "")
-    let rt = ViewerRuntime { ctrl_dir: wc_abs_path(opts.control_dir), env_spp, watch: ViewerWatch { enabled: opts.watch }, remote: move rem }
+    let rt = ViewerRuntime { ctrl_dir: wc_abs_path(opts.control_dir), env_spp, watch: ViewerWatch { enabled: opts.watch }, remote: move rem, catalog_loaded: !has_initial_target }
     defer viewer_runtime_close(move rt)
 
     if opts.playlist_path.len > 0 {
@@ -628,6 +631,12 @@ pub fn run_viewer_cli_args(args: Vec<str>) -> u8
             viewer_refresh_selection(s, mut rt, mut sh) catch {
                 Error { detail, .. } => viewer_set_toast(mut s, "Selection: $detail", now)
             }
+        }
+        if !rt.catalog_loaded && (s.sidebar_open || s.playlist.len() == 0) {
+            s.catalog = catalog_scan(rt.root_dir)
+            viewer_apply_search(mut s)
+            rt.catalog_loaded = true
+            rt.ui_dirty = true
         }
         if rt.ui_dirty || rt.pending_shot_id.is_some() || rt.pending_rev_png.is_some() {
             let media = ViewerMedia { img_a: rt.img_a, img_b: rt.img_b }

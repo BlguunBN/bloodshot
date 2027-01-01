@@ -15,19 +15,26 @@ extern bool bs_win_wgpu_borrow(WGPUInstance *instance, WGPUDevice *device,
 
 Compute *bs_compute(void) {
   static _Thread_local Compute g;
-  if (g.device && g.queue) {
-    g.error[0] = 0;
+  WGPUDevice live_dev = NULL;
+  WGPUQueue live_q = NULL;
+  char reason[1024] = {0};
+  WGPUInstance live_inst = NULL;
+  bool live_sw = true;
+  char live_adapter[sizeof g.adapter] = {0};
+  if (bs_win_wgpu_borrow(&live_inst, &live_dev, &live_q, &live_sw,
+                         live_adapter, sizeof live_adapter, reason, sizeof reason) &&
+      live_dev && live_q) {
+    if (g.device == live_dev && g.queue == live_q) {
+      g.error[0] = 0;
+      return &g;
+    }
+    g = (Compute){.instance = live_inst, .device = live_dev, .queue = live_q, .software = live_sw};
+    snprintf(g.adapter, sizeof g.adapter, "%s", live_adapter);
     return &g;
   }
   g = (Compute){.software = true};
-  char reason[1024] = {0};
-  if (!bs_win_wgpu_borrow(&g.instance, &g.device, &g.queue, &g.software,
-                          g.adapter, sizeof g.adapter, reason, sizeof reason) ||
-      !g.device || !g.queue) {
-    g = (Compute){.software = true};
-    snprintf(g.error, sizeof g.error, "%s",
-             reason[0] ? reason : "cannot borrow the Windows canvas device");
-  }
+  snprintf(g.error, sizeof g.error, "%s",
+           reason[0] ? reason : "cannot borrow the Windows canvas device");
   return &g;
 }
 

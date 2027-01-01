@@ -264,15 +264,18 @@ function Remove-Tree([string]$path) {
     $empty = Join-Path ([System.IO.Path]::GetTempPath()) ("bloodshot-rm-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $empty | Out-Null
     try {
-        & "$env:WINDIR\System32\robocopy.exe" $empty $full /MIR /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+        # /XJ prevents robocopy from descending into directory junctions or symlinks outside $full.
+        & "$env:WINDIR\System32\robocopy.exe" $empty $full /MIR /XJ /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
     } finally {
         Remove-Item -LiteralPath $empty -Recurse -Force -ErrorAction SilentlyContinue
     }
     if (Test-Path -LiteralPath $path) {
-        & "$env:WINDIR\System32\cmd.exe" /d /c "rd /s /q `"$full`"" | Out-Null
-    }
-    if (Test-Path -LiteralPath $path) {
-        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+        try {
+            $extPath = if ($full.StartsWith('\\?\')) { $full } else { "\\?\$full" }
+            [System.IO.Directory]::Delete($extPath, $true)
+        } catch {
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 

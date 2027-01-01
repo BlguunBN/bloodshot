@@ -36,17 +36,27 @@ void bloodshot_frames_win_init(void) {
 #ifdef _WIN32
     static LONG done = 0;
     if (InterlockedCompareExchange(&done, 1, 0) != 0) return;
-    wchar_t exe[MAX_PATH];
-    const DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH) return;
-    wchar_t *slash = wcsrchr(exe, L'\\');
-    if (!slash) slash = wcsrchr(exe, L'/');
-    if (!slash) return;
-    *slash = L'\0';
-    wchar_t dir[MAX_PATH];
-    if (_snwprintf(dir, MAX_PATH, L"%ls\\win\\bin", exe) < 0) return;
-    dir[MAX_PATH - 1] = L'\0';
-    if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) SetDllDirectoryW(dir);
+    enum { WIN_PATH_CAP = 4096 };
+    wchar_t *exe = (wchar_t *)malloc(WIN_PATH_CAP * sizeof(*exe));
+    wchar_t *dir = (wchar_t *)malloc(WIN_PATH_CAP * sizeof(*dir));
+    if (!exe || !dir) { free(exe); free(dir); return; }
+    const DWORD n = GetModuleFileNameW(NULL, exe, WIN_PATH_CAP);
+    if (n > 0 && n < WIN_PATH_CAP) {
+        wchar_t *slash = wcsrchr(exe, L'\\');
+        if (!slash) slash = wcsrchr(exe, L'/');
+        if (slash) {
+            *slash = L'\0';
+            if (_snwprintf(dir, WIN_PATH_CAP, L"%ls\\win\\bin", exe) > 0) {
+                dir[WIN_PATH_CAP - 1] = L'\0';
+                if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) {
+                    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                    if (!AddDllDirectory(dir)) SetDllDirectoryW(dir);
+                }
+            }
+        }
+    }
+    free(dir);
+    free(exe);
 #endif
 }
 

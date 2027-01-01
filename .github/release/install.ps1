@@ -38,12 +38,12 @@ Usage: install.ps1 [-Channel stable|dev] [-InstallDir DIR] [-NoPathUpdate] [-Uni
 }
 
 function Test-BundleEntry([string]$Name) {
-    if ($Name -ceq 'bloodshot.exe' -or $Name -ceq 'LICENSE' -or $Name -ceq 'THIRD-PARTY-NOTICES.md' -or $Name -ceq 'FFmpeg-LICENSE.txt') {
+    if ($Name -ceq 'bloodshot.exe' -or $Name -ceq 'wgpu_native.dll' -or $Name -ceq 'LICENSE' -or $Name -ceq 'THIRD-PARTY-NOTICES.md' -or $Name -ceq 'FFmpeg-LICENSE.txt') {
         return $true
     }
     if (-not $Name.EndsWith('.dll', [StringComparison]::Ordinal)) { return $false }
     if ($Name.Contains('/') -or $Name.Contains('\') -or $Name.Contains('..')) { return $false }
-    $prefixes = @('wgpu_native.dll', 'avcodec-', 'avformat-', 'avutil-', 'avfilter-', 'avdevice-',
+    $prefixes = @('avcodec-', 'avformat-', 'avutil-', 'avfilter-', 'avdevice-',
         'swscale-', 'swresample-', 'zlib', 'vcruntime140', 'msvcp140', 'concrt140', 'vccorlib140')
     foreach ($prefix in $prefixes) {
         if ($Name.StartsWith($prefix, [StringComparison]::Ordinal)) { return $true }
