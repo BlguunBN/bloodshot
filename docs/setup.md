@@ -255,9 +255,15 @@ source target/win/env.sh
 - **Readback and path length.** The UI hands off BGRA through CPU readback, so a
   shutter sample includes an upload. Keep the checkout path short on machines
   without system long-path support.
-- **Current gaps.** `bloodshot frames` is unavailable on Windows (use
-  `review`), and `bloodshot update` plus published `windows-x64` release
-  downloads are not shipped yet.
+- **Frames and updates.** `bloodshot frames` is available on Windows: it links
+  the staged FFmpeg 8+ DLLs (including `avfilter-11.dll`) and renders caption bars
+  with the vendored `stb_truetype` renderer in `tools/frames/image_win.c`, so no
+  FreeType package is needed. `bloodshot update` supports the `windows-x64` zip
+  target from the release manifest: it verifies the archive SHA-256, the member
+  allowlist and the `install.json` receipt, replaces the delay-loaded runtime
+  DLLs, then renames the running executable aside and installs the new image.
+  The release workflow builds, verifies and publishes the `windows-x64` zip and
+  `install.ps1` alongside the macOS and Linux artifacts.
 
 ## 3D path tracing on Linux and Windows
 
@@ -338,11 +344,13 @@ In both cases `BLOODSHOT_TRACE=auto` (the default) falls back to CPU.
 Forcing `BLOODSHOT_TRACE=wgpu` reports an error. Set `BLOODSHOT_GPU_INFO=1`
 to check which backend ran.
 
-## Standalone CLI (macOS arm64 and Linux x86_64)
+## Standalone CLI (macOS arm64, Linux x86_64 and Windows x64)
 
 The signed, notarized macOS build and the ed25519-signed Linux build ship from
-[Anomaly Releases](https://anoma.ly/release/bloodshot/cli/stable.json). The
-[dev manifest](https://anoma.ly/release/bloodshot/cli/dev.json) lists the current dev build.
+[Anomaly Releases](https://anoma.ly/release/bloodshot/cli/stable.json), together
+with the Windows x64 zip whose SHA-256 and member allowlist are checked against
+the manifest. The [dev manifest](https://anoma.ly/release/bloodshot/cli/dev.json)
+lists the current dev build.
 
 ```sh
 # macOS arm64 or Linux x86_64, direct install with an install.json receipt
@@ -353,12 +361,22 @@ brew install anomalyco/tap/bloodshot
 
 # Arch Linux
 yay -S bloodshot-bin
+```
 
-# Windows uses source builds (published windows-x64 release downloads are not available yet)
+```powershell
+# Windows x64 (PowerShell 5.1 or 7), per-user install with an install.json receipt
+irm https://anoma.ly/release/bloodshot/cli/stable/install-ps1 | iex
+
+# Saved installer: .\install.ps1 [-Channel dev] [-InstallDir DIR] [-NoPathUpdate] [-Uninstall]
 ```
 
 `BLOODSHOT_INSTALL_CHANNEL=dev` selects the dev channel; `BLOODSHOT_INSTALL_DIR` overrides
-`~/.local/bin`. To build either binary locally, run the packaging script on that platform
+`~/.local/bin` on macOS/Linux and `%LOCALAPPDATA%\Programs\bloodshot` on Windows,
+with the receipt in `%LOCALAPPDATA%\bloodshot\install.json` (set
+`BLOODSHOT_NO_PATH_UPDATE` or pass `-NoPathUpdate` to skip the user PATH entry).
+The Windows installer refuses elevated shells, verifies the manifest, archive
+size, SHA-256 and strict zip member allowlist, and installs runtime DLLs beside
+`bloodshot.exe`. To build either binary locally, run the packaging script on that platform
 (it installs the toolchain first):
 
 ```sh
@@ -379,4 +397,6 @@ bash scripts/package-cli.sh --target windows-x64 --version 0.0.0-local --channel
 * `bloodshot update --check` checks the release manifest over HTTPS. `bloodshot update`
   verifies the archive SHA-256 and, on macOS, the code signature or, on Linux, the ed25519
   release signature, in a private temporary directory, then atomically replaces the
-  executable. It refuses package-manager-managed prefixes.
+  executable. It refuses package-manager-managed prefixes. On Windows it checks the zip
+  member allowlist, replaces the runtime DLLs, swaps the running executable with a
+  `.old` backup and rollback, and refuses WinGet/Scoop/Chocolatey-managed installs.

@@ -147,7 +147,7 @@ pub fn extract(opts: Options) -> str needs { Movie, std.sys.Fs, std.sys.Env } fa
     let frames = inspect(id, source, plan)?
     let font = std.sys.Env.var("BLOODSHOT_FRAMES_FONT").unwrap_or("assets/fonts/ibm-plex-mono-400.ttf")
     let png = compose(id, source, plan, tiles, frames, font)?
-    let parent = std.path.parent(opts.out) ?? ""
+    let parent = std.path.parent_in(std.path.host_flavor(), opts.out) ?? ""
     if parent.len() > 0 { std.sys.Fs.make_dir_all(parent)? }
     std.sys.Fs.write_atomic(opts.out, png.view_of())?
     report(opts, source, plan, tiles, frames)

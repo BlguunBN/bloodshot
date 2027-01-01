@@ -48,15 +48,21 @@ filter changed how it places chroma samples in 9.1.
 
 The Linux build expects FFmpeg 8+ development libraries in the system
 paths or under `/usr/local`, and FreeType development headers (for example
-`libfreetype-dev` on Debian/Ubuntu; no ImageMagick required). Windows
-users can use `review`. The standalone binary uses
+`libfreetype-dev` on Debian/Ubuntu; no ImageMagick required). The Windows build
+links the FFmpeg 8+ DLLs and import libraries staged in `target\win` by
+`scripts\windows-setup.ps1` (including libavfilter) and rasterizes caption bars
+with the vendored `stb_truetype` renderer in `tools/frames/image_win.c`, so it
+needs no FreeType package; its delay-loaded FFmpeg DLLs resolve from
+`target\win\bin` beside a checkout build or from the executable directory in an
+installed bundle. The standalone binary uses
 `assets/fonts/ibm-plex-mono-400.ttf` from the working directory for sheets; set
 `BLOODSHOT_FRAMES_FONT` to the font's full path when running it elsewhere. Run
-`blood run tools.frames_parity.main` with FFmpeg (including libx264) and ffprobe
-to compare test movies with `review` (byte-exact pictures and AAC peaks on Linux,
-bounded MAE and AAC peak tolerances on macOS for VideoToolbox chroma upsampling
-and AudioToolbox AAC rounding, and bounded caption-bar MAE against `magick` for
-native FreeType and CoreText rasterization).
+`blood run tools.frames_parity.main` (or let `scripts/bloodshot check` run it
+whenever FFmpeg with libx264 and ffprobe are on `PATH`) with FFmpeg and ffprobe
+to compare test movies with `review` (byte-exact pictures and AAC peaks on Linux
+and Windows, bounded MAE and AAC peak tolerances on macOS for VideoToolbox chroma
+upsampling and AudioToolbox AAC rounding, and bounded caption-bar MAE against
+`magick` when present for native caption rasterization).
 
 To find shot boundaries and audio cues on an editing frame grid, run `project landmarks`:
 

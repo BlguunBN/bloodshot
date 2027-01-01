@@ -149,6 +149,19 @@ priv fn make_temp_dir(parent: str, prefix: str) -> Option<str> needs { std.sys.P
 }
 
 priv fn temp_base_dir() -> str needs { std.sys.Env } {
+    if std.os.windows() {
+        let flavor = std.path.host_flavor()
+        if std.sys.Env.var("TEMP") is .Some(val) && val.len() > 0 && std.path.is_abs_in(flavor, val) {
+            return val
+        }
+        if std.sys.Env.var("TMP") is .Some(val) && val.len() > 0 && std.path.is_abs_in(flavor, val) {
+            return val
+        }
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(local) && local.len() > 0 && std.path.is_abs_in(flavor, local) {
+            return std.path.join_in(flavor, local, "Temp")
+        }
+        return ""
+    }
     if std.sys.Env.var("TMPDIR") is .Some(val) && val.len() > 0 && val.starts_with("/") {
         return val
     }
@@ -259,6 +272,11 @@ priv struct InstallReceipt {
 }
 
 priv fn install_support_dir() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let .Some(local) = std.sys.Env.var("LOCALAPPDATA") else { return .None }
+        if local.len() == 0 || !std.path.is_abs_in(std.path.host_flavor(), local) { return .None }
+        return .Some(std.path.join_in(std.path.host_flavor(), local, "bloodshot"))
+    }
     let .Some(home) = std.sys.Env.var("HOME") else { return .None }
     if home.len() == 0 { return .None }
     let data_home = match std.sys.Env.var("XDG_DATA_HOME") {
@@ -266,6 +284,16 @@ priv fn install_support_dir() -> Option<str> needs { std.sys.Env } {
         .None => std.path.join(home, ".local/share")
     }
     .Some(std.path.join(data_home, "bloodshot"))
+}
+
+/// Install receipts and executable paths can differ in separator style and, on Windows,
+/// letter case; fold both lexically before comparing ownership.
+priv fn same_install_root(a: str, b: str) -> bool {
+    if std.os.target() is .Windows {
+        let flavor = std.path.PathFlavor.Windows
+        return std.text.eq_ignore_ascii_case(std.path.normalize_in(flavor, a), std.path.normalize_in(flavor, b))
+    }
+    a == b
 }
 
 priv fn direct_install_root() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
@@ -469,7 +497,7 @@ priv fn run_update(check_only: bool) -> u8 needs { std.sys.Process, std.sys.Fs, 
         std.sys.Stdio.eprintln("bloodshot update: install at '$exe' has no direct install.json receipt; reinstall with the install script or use your package manager")
         return 1u8
     }
-    if receipt_root != exe_dir {
+    if !same_install_root(receipt_root, exe_dir) {
         std.sys.Stdio.eprintln("bloodshot update: install at '$exe' is not owned by the Bloodshot installer receipt '$receipt_root'")
         return 1u8
     }
@@ -480,7 +508,8 @@ priv fn run_update(check_only: bool) -> u8 needs { std.sys.Process, std.sys.Fs, 
     }
     defer { remove_tree_quiet(stage_dir) }
 
-    let tarball = std.path.join(stage_dir, "bloodshot.tar.gz")
+    let archive_name = if std.os.target() is .Windows { "bloodshot.zip" } else { "bloodshot.tar.gz" }
+    let tarball = std.path.join(stage_dir, archive_name)
     if !run_cmd("curl", [
         "-fsSL",
         "--proto", "=https",
@@ -511,7 +540,7 @@ priv fn run_update(check_only: bool) -> u8 needs { std.sys.Process, std.sys.Fs, 
         return 1u8
     }
 
-    if !verify_sha256_file(stage_dir, "bloodshot.tar.gz", target.sha256) {
+    if !verify_sha256_file(stage_dir, archive_name, target.sha256) {
         std.sys.Stdio.eprintln("bloodshot update: SHA-256 verification failed")
         return 1u8
     }
@@ -528,29 +557,54 @@ priv fn run_update(check_only: bool) -> u8 needs { std.sys.Process, std.sys.Fs, 
     }
 
     let bundle_plan = empty_linux_bundle_plan()
-    let extract_args: Vec<str> = [
-        "--no-same-owner", "--no-same-permissions",
-        "-xzf", tarball.clone(), "-C", stage_dir.clone(), "--", "bloodshot",
-    ]
-    if std.os.target() is .Linux {
-        match inspect_linux_bundle(tarball) {
-            .Ok { plan } => {
-                for name in plan.libs { extract_args.push("lib/$name") }
-                if plan.has_license { extract_args.push(FFMPEG_LICENSE_NAME.clone()) }
-                bundle_plan = plan
+    let is_windows = std.os.target() is .Windows
+    if is_windows {
+        let listing = match run_cmd_in("tar", "", ["-tf", tarball.clone()]) {
+            .Ok { stdout } => stdout
+            .Exited { stderr, .. } => {
+                let _ = stderr
+                std.sys.Stdio.eprintln("bloodshot update: failed to list release archive")
+                return 1u8
             }
-            .Invalid { reason } => {
-                std.sys.Stdio.eprintln("bloodshot update: $reason")
+            .SpawnFailed => {
+                std.sys.Stdio.eprintln("bloodshot update: failed to start tar")
                 return 1u8
             }
         }
-    }
-    if !run_cmd("tar", extract_args) {
-        std.sys.Stdio.eprintln("bloodshot update: failed to extract release archive")
-        return 1u8
+        if windows_archive_ok(listing) is .Some(reason) {
+            std.sys.Stdio.eprintln("bloodshot update: $reason")
+            return 1u8
+        }
+        if !run_cmd("tar", ["-xf", tarball.clone(), "-C", stage_dir.clone()]) {
+            std.sys.Stdio.eprintln("bloodshot update: failed to extract release archive")
+            return 1u8
+        }
+    } else {
+        let extract_args: Vec<str> = [
+            "--no-same-owner", "--no-same-permissions",
+            "-xzf", tarball.clone(), "-C", stage_dir.clone(), "--", "bloodshot",
+        ]
+        if std.os.target() is .Linux {
+            match inspect_linux_bundle(tarball) {
+                .Ok { plan } => {
+                    for name in plan.libs { extract_args.push("lib/$name") }
+                    if plan.has_license { extract_args.push(FFMPEG_LICENSE_NAME.clone()) }
+                    bundle_plan = plan
+                }
+                .Invalid { reason } => {
+                    std.sys.Stdio.eprintln("bloodshot update: $reason")
+                    return 1u8
+                }
+            }
+        }
+        if !run_cmd("tar", extract_args) {
+            std.sys.Stdio.eprintln("bloodshot update: failed to extract release archive")
+            return 1u8
+        }
     }
 
-    let staged = std.path.join(stage_dir, "bloodshot")
+    let staged_name = if is_windows { "bloodshot.exe" } else { "bloodshot" }
+    let staged = std.path.join(stage_dir, staged_name)
     let staged_stat = try { std.sys.Fs.lstat(staged)? } catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("bloodshot update: extracted binary missing")
@@ -562,44 +616,52 @@ priv fn run_update(check_only: bool) -> u8 needs { std.sys.Process, std.sys.Fs, 
         return 1u8
     }
 
-    if std.os.target() is .MacOs {
-        let req_arg = "-R=$UPDATE_REQUIREMENT"
-        if !run_cmd("codesign", ["--verify", "--strict", "--check-notarization", req_arg, staged.clone()]) {
-            std.sys.Stdio.eprintln("bloodshot update: codesign update requirement verification failed")
+    if std.os.target() is .Windows {
+        let bundle = WindowsBundle { stage_dir: stage_dir.clone(), exe_dir: exe_dir.clone(), exe: exe.clone(), staged: staged.clone() }
+        if install_windows_bundle(bundle) is .Some(reason) {
+            std.sys.Stdio.eprintln("bloodshot update: $reason")
             return 1u8
         }
-    }
-
-    if apply_staged_mode(staged, target_mode) is .Some(reason) {
-        std.sys.Stdio.eprintln("bloodshot update: $reason")
-        return 1u8
-    }
-
-    let bundle_rb = empty_bundle_rollback()
-    if std.os.target() is .Linux && (!bundle_plan.libs.is_empty() || bundle_plan.has_license) {
-        let .Some(support_dir) = install_support_dir() else {
-            std.sys.Stdio.eprintln("bloodshot update: failed to resolve support directory")
-            return 1u8
-        }
-        match install_linux_bundle(stage_dir, exe_dir, support_dir, bundle_plan) {
-            .Ok { rollback } => bundle_rb = rollback
-            .Failed { reason } => {
-                std.sys.Stdio.eprintln("bloodshot update: $reason")
+    } else {
+        if std.os.target() is .MacOs {
+            let req_arg = "-R=$UPDATE_REQUIREMENT"
+            if !run_cmd("codesign", ["--verify", "--strict", "--check-notarization", req_arg, staged.clone()]) {
+                std.sys.Stdio.eprintln("bloodshot update: codesign update requirement verification failed")
                 return 1u8
             }
         }
-    }
 
-    try { std.sys.Fs.rename(staged, exe)? } catch {
-        std.sys.IoError { .. } => {
-            match rollback_bundle(bundle_rb) {
-                .Some(rb_err) => std.sys.Stdio.eprintln("bloodshot update: failed to replace $exe ($rb_err)")
-                .None => std.sys.Stdio.eprintln("bloodshot update: failed to replace $exe")
-            }
+        if apply_staged_mode(staged, target_mode) is .Some(reason) {
+            std.sys.Stdio.eprintln("bloodshot update: $reason")
             return 1u8
         }
+
+        let bundle_rb = empty_bundle_rollback()
+        if std.os.target() is .Linux && (!bundle_plan.libs.is_empty() || bundle_plan.has_license) {
+            let .Some(support_dir) = install_support_dir() else {
+                std.sys.Stdio.eprintln("bloodshot update: failed to resolve support directory")
+                return 1u8
+            }
+            match install_linux_bundle(stage_dir, exe_dir, support_dir, bundle_plan) {
+                .Ok { rollback } => bundle_rb = rollback
+                .Failed { reason } => {
+                    std.sys.Stdio.eprintln("bloodshot update: $reason")
+                    return 1u8
+                }
+            }
+        }
+
+        try { std.sys.Fs.rename(staged, exe)? } catch {
+            std.sys.IoError { .. } => {
+                match rollback_bundle(bundle_rb) {
+                    .Some(rb_err) => std.sys.Stdio.eprintln("bloodshot update: failed to replace $exe ($rb_err)")
+                    .None => std.sys.Stdio.eprintln("bloodshot update: failed to replace $exe")
+                }
+                return 1u8
+            }
+        }
+        commit_bundle(bundle_rb)
     }
-    commit_bundle(bundle_rb)
 
     let _ = bloodshot.write_stdout("updated bloodshot $BLOODSHOT_VERSION -> $latest ($BLOODSHOT_CHANNEL)\n")
     0u8

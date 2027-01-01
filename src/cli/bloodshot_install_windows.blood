@@ -1,0 +1,99 @@
+/// Windows self-update bundle checks and installation for `bloodshot.cli`: strict zip member
+/// allowlist, runtime DLL replacement, executable swap with rollback.
+namespace bloodshot.cli
+
+/// One extracted Windows release bundle and the direct install it replaces.
+priv struct WindowsBundle {
+    stage_dir: str
+    exe_dir: str
+    exe: str
+    staged: str
+}
+
+priv fn windows_bundle_entry_ok(name: str) -> bool {
+    if name == "bloodshot.exe" || name == "LICENSE" || name == "THIRD-PARTY-NOTICES.md" || name == "FFmpeg-LICENSE.txt" {
+        return true
+    }
+    if !name.ends_with(".dll") || name.contains("/") || name.contains("\\") || name.contains("..") {
+        return false
+    }
+    name.starts_with("wgpu_native.dll")
+        || name.starts_with("avcodec-")
+        || name.starts_with("avformat-")
+        || name.starts_with("avutil-")
+        || name.starts_with("avfilter-")
+        || name.starts_with("avdevice-")
+        || name.starts_with("swscale-")
+        || name.starts_with("swresample-")
+        || name.starts_with("zlib")
+        || name.starts_with("vcruntime140")
+        || name.starts_with("msvcp140")
+        || name.starts_with("concrt140")
+        || name.starts_with("vccorlib140")
+}
+
+priv fn windows_archive_ok(listing: str) -> Option<str> {
+    let files = 0u64
+    let has_exe = false
+    let has_wgpu = false
+    for raw in listing.lines() {
+        let name = raw.trim()
+        if name.len() == 0 { continue }
+        if !windows_bundle_entry_ok(name) {
+            return .Some("unexpected entry '$name' in Windows release archive")
+        }
+        files += 1
+        if name == "bloodshot.exe" { has_exe = true }
+        if name == "wgpu_native.dll" { has_wgpu = true }
+    }
+    if files == 0 { return .Some("Windows release archive is empty") }
+    if !has_exe { return .Some("Windows release archive is missing bloodshot.exe") }
+    if !has_wgpu { return .Some("Windows release archive is missing wgpu_native.dll") }
+    .None
+}
+
+priv fn move_windows_doc(stage_dir: str, exe_dir: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let src = std.path.join_in(flavor, stage_dir, name)
+    let dst = std.path.join_in(flavor, exe_dir, name)
+    let present = try { std.sys.Fs.exists(src)? } catch { std.sys.IoError { .. } => false }
+    if !present { return .None }
+    let moved = try { std.sys.Fs.rename(src, dst)?; true } catch { std.sys.IoError { .. } => false }
+    if !moved { return .Some("failed to replace $name in '$exe_dir'") }
+    .None
+}
+
+/// Applies an extracted Windows release bundle to the install directory. The delay-loaded
+/// runtime DLLs are replaced first while the running CLI owns none of them, then the running
+/// executable is renamed aside so the new image can take its name. A failed swap restores the
+/// previous executable; the `.old` backup is removed on exit or overwritten by the next update.
+priv fn install_windows_bundle(bundle: WindowsBundle) -> Option<str>
+    needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let entries = try { std.sys.Fs.list(bundle.stage_dir)? } catch {
+        std.sys.IoError { .. } => return .Some("failed to list extracted release archive")
+    }
+    for entry in entries {
+        let name = entry.name
+        if !name.ends_with(".dll") { continue }
+        let src = std.path.join_in(flavor, bundle.stage_dir, name)
+        let dst = std.path.join_in(flavor, bundle.exe_dir, name)
+        let replaced = try { std.sys.Fs.rename(src, dst)?; true } catch { std.sys.IoError { .. } => false }
+        if !replaced {
+            return .Some("failed to replace $name in '${bundle.exe_dir}' (close any running Bloodshot process and retry)")
+        }
+    }
+    for doc in ["LICENSE", "THIRD-PARTY-NOTICES.md", "FFmpeg-LICENSE.txt"] {
+        if move_windows_doc(bundle.stage_dir, bundle.exe_dir, doc) is .Some(reason) { return .Some(reason) }
+    }
+    let old = "${bundle.exe}.old"
+    let backed = try { std.sys.Fs.rename(bundle.exe, old)?; true } catch { std.sys.IoError { .. } => false }
+    if !backed { return .Some("failed to move the running executable '${bundle.exe}' aside") }
+    let placed = try { std.sys.Fs.rename(bundle.staged, bundle.exe)?; true } catch { std.sys.IoError { .. } => false }
+    if !placed {
+        let _ = try { std.sys.Fs.rename(old, bundle.exe)?; true } catch { std.sys.IoError { .. } => false }
+        return .Some("failed to replace ${bundle.exe}")
+    }
+    let _ = try { std.sys.Fs.remove(old)?; true } catch { std.sys.IoError { .. } => false }
+    .None
+}

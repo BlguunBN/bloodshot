@@ -285,6 +285,65 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  build-windows:
+    name: build-windows (unsigned)
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
+    steps:
+      - name: Configure Git LF line endings
+        shell: pwsh
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run Windows setup (PowerShell 5.1, LGPL FFmpeg)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'blood-cache'
+          New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+          $env:BLOOD_CACHE_DIR = $cacheDir
+          $ps51 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+          & $ps51 -NoProfile -ExecutionPolicy Bypass -File scripts\windows-setup.ps1 -FfmpegLicense lgpl
+          if ($LASTEXITCODE -ne 0) { throw "scripts/windows-setup.ps1 failed with exit code $LASTEXITCODE" }
+      - name: Build unsigned Windows CLI zip
+        shell: bash
+        env:
+          BLOODSHOT_VERSION: ${{ needs.plan.outputs.release-version }}
+          BLOODSHOT_CHANNEL: ${{ needs.plan.outputs.channel }}
+          BLOOD_CACHE_DIR: ${{ runner.temp }}/blood-cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          out="$RUNNER_TEMP/unsigned/bloodshot-$BLOODSHOT_VERSION-windows-x64.zip"
+          bash scripts/package-cli.sh --target windows-x64 --version "$BLOODSHOT_VERSION" --channel "$BLOODSHOT_CHANNEL" --out "$out"
+          [[ -f "$out" ]] || { echo "::error::Missing $out"; exit 1; }
+      - id: pack
+        name: Record Windows zip digest
+        shell: pwsh
+        env:
+          BLOODSHOT_VERSION: ${{ needs.plan.outputs.release-version }}
+        run: |
+          $zip = Join-Path (Join-Path $env:RUNNER_TEMP 'unsigned') "bloodshot-$env:BLOODSHOT_VERSION-windows-x64.zip"
+          if (-not (Test-Path -LiteralPath $zip)) { throw "Missing $zip" }
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "sha256=$digest`n")
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-windows-x64
+          path: ${{ runner.temp }}/unsigned/bloodshot-${{ needs.plan.outputs.release-version }}-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 1
+
   source:
     name: source tarball
     needs: plan
@@ -575,9 +634,40 @@ jobs:
           [[ "$actual" == "$EXPECTED_SHA" ]] || { echo "::error::Signed Linux tarball digest mismatch."; exit 1; }
           bash .github/release/verify-linux.sh "$dir"
 
+  verify-windows:
+    name: verify-windows (clean environment)
+    if: github.ref == 'refs/heads/dev'
+    needs: [plan, build-windows]
+    concurrency:
+      group: release-verify-windows-${{ needs.plan.outputs.channel }}
+      cancel-in-progress: false
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      BLOODSHOT_VERSION: ${{ needs.plan.outputs.release-version }}
+      EXPECTED_SHA: ${{ needs.build-windows.outputs.sha256 }}
+    steps:
+      - name: Check out release verification requirements only
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: /.github/release/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download unsigned Windows artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-windows-x64
+          path: ${{ runner.temp }}/windows
+      - name: Verify digest, archive contents and clean-path smoke tests
+        shell: pwsh
+        run: ./.github/release/verify-windows.ps1 -Dir "${{ runner.temp }}/windows"
+
   publish:
     name: publish (anoma.ly/release)
-    needs: [plan, sign-macos, verify-macos, sign-linux, verify-linux]
+    needs: [plan, sign-macos, verify-macos, sign-linux, verify-linux, build-windows, verify-windows]
     concurrency:
       group: release-publish-${{ needs.plan.outputs.channel }}
       cancel-in-progress: false
@@ -594,6 +684,7 @@ jobs:
       BLOODSHOT_RELEASE_CHANNEL: ${{ needs.plan.outputs.release-channel }}
       EXPECTED_MACOS_SHA: ${{ needs.sign-macos.outputs.sha256 }}
       EXPECTED_LINUX_SHA: ${{ needs.sign-linux.outputs.sha256 }}
+      EXPECTED_WINDOWS_SHA: ${{ needs.build-windows.outputs.sha256 }}
     steps:
       - name: Check out release scripts only
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -612,6 +703,11 @@ jobs:
         with:
           name: signed-linux-x64
           path: ${{ runner.temp }}/in-linux
+      - name: Download unsigned Windows artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-windows-x64
+          path: ${{ runner.temp }}/in-windows
       - name: Verify signed artifacts and assemble the release directory
         run: |
           set -euo pipefail
@@ -619,13 +715,18 @@ jobs:
           mkdir -p "$dist"
           cp "$RUNNER_TEMP/in-macos/"* "$dist/"
           cp "$RUNNER_TEMP/in-linux/"* "$dist/"
+          cp "$RUNNER_TEMP/in-windows/"* "$dist/"
           cp .github/release/install.sh "$dist/install.sh"
+          cp .github/release/install.ps1 "$dist/install.ps1"
           mac="$dist/bloodshot-$BLOODSHOT_VERSION-macos-arm64.tar.gz"
           linux="$dist/bloodshot-$BLOODSHOT_VERSION-linux-x64.tar.gz"
+          windows="$dist/bloodshot-$BLOODSHOT_VERSION-windows-x64.zip"
           actual_mac="$(sha256sum "$mac" | awk '{ print $1 }')"
           actual_linux="$(sha256sum "$linux" | awk '{ print $1 }')"
+          actual_windows="$(sha256sum "$windows" | awk '{ print $1 }')"
           [[ "$actual_mac" == "$EXPECTED_MACOS_SHA" ]] || { echo "::error::macOS artifact digest mismatch."; exit 1; }
           [[ "$actual_linux" == "$EXPECTED_LINUX_SHA" ]] || { echo "::error::Linux artifact digest mismatch."; exit 1; }
+          [[ "$actual_windows" == "$EXPECTED_WINDOWS_SHA" ]] || { echo "::error::Windows artifact digest mismatch."; exit 1; }
           bash .github/release/verify-linux.sh "$dist"
       - name: Publish to anoma.ly/release via OIDC and verify served bytes
         env:
@@ -634,13 +735,14 @@ jobs:
 
   github:
     name: Tag and GitHub release
-    needs: [plan, publish, verify-macos, verify-linux, sign-macos, sign-linux, source]
+    needs: [plan, publish, verify-macos, verify-linux, verify-windows, build-windows, sign-macos, sign-linux, source]
     if: >-
       ${{ !cancelled() && (
         (needs.plan.outputs.channel == 'stable' && needs.publish.result == 'success')
         || (needs.plan.outputs.channel == 'check'
             && needs.verify-macos.result == 'success'
-            && needs.verify-linux.result == 'success') ) }}
+            && needs.verify-linux.result == 'success'
+            && needs.verify-windows.result == 'success') ) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -653,6 +755,7 @@ jobs:
       BLOODSHOT_RELEASE_SOURCE: ${{ github.workspace }}
       EXPECTED_MACOS_SHA: ${{ needs.sign-macos.outputs.sha256 }}
       EXPECTED_LINUX_SHA: ${{ needs.sign-linux.outputs.sha256 }}
+      EXPECTED_WINDOWS_SHA: ${{ needs.build-windows.outputs.sha256 }}
       EXPECTED_SOURCE_SHA: ${{ needs.source.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -678,6 +781,12 @@ jobs:
         with:
           name: signed-linux-x64
           path: ${{ runner.temp }}/in-linux
+      - name: Download unsigned Windows zip
+        if: needs.plan.outputs.channel == 'stable'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: unsigned-windows-x64
+          path: ${{ runner.temp }}/in-windows
       - name: Download source tarball
         if: needs.plan.outputs.channel == 'stable'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -694,13 +803,17 @@ jobs:
           mkdir -p "$dist"
           cp "$RUNNER_TEMP/in-macos/"* "$dist/"
           cp "$RUNNER_TEMP/in-linux/"* "$dist/"
+          cp "$RUNNER_TEMP/in-windows/"* "$dist/"
           cp "$RUNNER_TEMP/in-source/"* "$dist/"
           cp .github/release/install.sh "$dist/install.sh"
+          cp .github/release/install.ps1 "$dist/install.ps1"
           actual_mac="$(sha256sum "$dist/bloodshot-$BLOODSHOT_VERSION-macos-arm64.tar.gz" | awk '{ print $1 }')"
           actual_linux="$(sha256sum "$dist/bloodshot-$BLOODSHOT_VERSION-linux-x64.tar.gz" | awk '{ print $1 }')"
+          actual_windows="$(sha256sum "$dist/bloodshot-$BLOODSHOT_VERSION-windows-x64.zip" | awk '{ print $1 }')"
           actual_source="$(sha256sum "$dist/bloodshot-source-$BLOODSHOT_VERSION.tar.gz" | awk '{ print $1 }')"
           [[ "$actual_mac" == "$EXPECTED_MACOS_SHA" ]] || { echo "::error::macOS artifact digest mismatch."; exit 1; }
           [[ "$actual_linux" == "$EXPECTED_LINUX_SHA" ]] || { echo "::error::Linux artifact digest mismatch."; exit 1; }
+          [[ "$actual_windows" == "$EXPECTED_WINDOWS_SHA" ]] || { echo "::error::Windows artifact digest mismatch."; exit 1; }
           [[ "$actual_source" == "$EXPECTED_SOURCE_SHA" ]] || { echo "::error::Source tarball digest mismatch."; exit 1; }
           bash .github/release/publish-github-release.sh "$dist"
 

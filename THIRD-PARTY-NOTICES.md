@@ -17,6 +17,11 @@ The four fonts under `assets/fonts/` (used by engine unit tests, headless render
   `Copyright 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net). Copyright 2025, Ahmed Hatem (https://github.com/ahatem). Copyright 2026, Anomaly.`
   License: SIL Open Font License 1.1.
 
+## stb_truetype (`tools/frames/vendor/stb_truetype.h`)
+
+The Windows caption renderer in `tools/frames/image_win.c` uses the unmodified `stb_truetype.h` v1.28 header from [`nothings/stb`](https://github.com/nothings/stb).
+It is dual-licensed under the **MIT License** (reproduced below) and the public domain.
+
 ## Lunar Data (`assets/lroc-orbit.png`, `assets/lola-orbit.png`)
 
 Derived from [NASA's CGI Moon Kit](https://svs.gsfc.nasa.gov/4720/) by Ernie Wright, NASA's Scientific Visualization Studio.

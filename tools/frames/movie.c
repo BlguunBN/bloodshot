@@ -18,6 +18,38 @@
 #error "bloodshot frames needs FFmpeg 8 or newer"
 #endif
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+// The delay-loaded FFmpeg DLLs sit beside the checkout (target/win/bin). A dev build
+// publishes bloodshot-frames.exe into target/, so add that sibling directory to the
+// loader search before the first FFmpeg call; an installed bundle keeps them beside
+// the executable, where the loader already looks.
+void bloodshot_frames_win_init(void) {
+#ifdef _WIN32
+    static LONG done = 0;
+    if (InterlockedCompareExchange(&done, 1, 0) != 0) return;
+    wchar_t exe[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    wchar_t *slash = wcsrchr(exe, L'\\');
+    if (!slash) slash = wcsrchr(exe, L'/');
+    if (!slash) return;
+    *slash = L'\0';
+    wchar_t dir[MAX_PATH];
+    if (_snwprintf(dir, MAX_PATH, L"%ls\\win\\bin", exe) < 0) return;
+    dir[MAX_PATH - 1] = L'\0';
+    if (GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES) SetDllDirectoryW(dir);
+#endif
+}
+
 typedef struct {
     AVFormatContext *input;
     AVStream *video, *audio;
@@ -140,6 +172,7 @@ uint64_t bloodshot_frames_open(const uint8_t *path, size_t n, uint64_t sound,
                                   uint64_t *meta, size_t fields) {
     if (!path || !n || n >= 4096 || memchr(path, 0, n) || !meta || fields != 8)
         return error("invalid movie path");
+    bloodshot_frames_win_init();
     char name[4096];
     memcpy(name, path, n);
     name[n] = 0;
