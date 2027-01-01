@@ -51,6 +51,21 @@ test "project.conform: strip HDR before linearization with FFmpeg 6.1 sidedata t
     assert (try tonemap_check_side_data(stale)).is_err()
 }
 
+test "project.conform: only decoded limited-range ProRes can supply a missing stream range" {
+    let video = proj_parse_json(r#"{"codec_name":"prores","color_transfer":"arib-std-b67","color_primaries":"bt2020","color_space":"bt2020nc"}"#)?
+    assert tonemap_frame_range_needed(video)
+    assert tonemap_filter(video)?.contains("rin=limited")
+    assert !tonemap_frame_range_needed(proj_parse_json(r#"{"codec_name":"hevc"}"#)?)
+    assert !tonemap_frame_range_needed(proj_parse_json(r#"{"codec_name":"prores","color_range":"pc"}"#)?)
+    for staged in [true, false] {
+        tonemap_check_range(proj_parse_json(r#"{"color_range":"tv"}"#)?, staged)?
+        for invalid in ["{}", r#"{"color_range":"pc"}"#, r#"{"color_range":"unknown"}"#] {
+            let frame = proj_parse_json(invalid)?
+            assert (try tonemap_check_range(frame, staged)).is_err()
+        }
+    }
+}
+
 test "project.conform: tone mapping requires explicit HDR tags and a preserved clock" {
     provide {
         std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Stdio.Capture,
