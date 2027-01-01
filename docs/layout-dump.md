@@ -35,7 +35,8 @@ Even an empty corner of a triangle's bounding box can contribute.
   color and text do not split buckets. Each triangle contributes separately.
 - `curved_count` counts boxes with emitted `radius > 0` plus one per maximal
   sequence of at least two consecutive intersecting Stage triangles on the
-  same layer with identical authored first vertices and each previous third
+  same layer and in the same coordinate space (world or overlay), with
+  identical authored first vertices and each previous third
   vertex equal to the next second vertex. A missed triangle breaks the chain.
   Stage retains no shape IDs. This fan heuristic can count a triangulated
   rectangle, merge adjoining fans or miss reordered or differently tessellated

@@ -72,6 +72,8 @@ priv fn layout_triangle_bounds(a: ui.Rect, b: ui.Rect, c: ui.Rect) -> ui.Rect {
 }
 
 priv fn layout_fan_link(prev: ui.engine.TriInst, next: ui.engine.TriInst) -> bool {
+    let flags = std.simd.u32x4.to_array(prev.meta)[1] ^ std.simd.u32x4.to_array(next.meta)[1]
+    if (flags & ui.engine.QUAD_OVERLAY) != 0u32 { return false }
     let a = std.simd.f32x2.to_array(prev.a)
     let b = std.simd.f32x2.to_array(prev.c)
     let c = std.simd.f32x2.to_array(next.a)
