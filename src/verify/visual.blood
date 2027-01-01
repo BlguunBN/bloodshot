@@ -419,8 +419,16 @@ priv fn transparent_clear_plan(quads: [ui.engine.QuadInst], w: f32, h: f32) -> T
     if quads.len > 0 && covers_transparent_clear(quads[0], w, h) { return .Covered }
     if quads.len < cap { return .Insert { slot: quads.len } }
     for i in 0..quads.len {
-        let rect = std.simd.f32x4.to_array(quads[i].rect)
-        if rect[2] == 0.0 && rect[3] == 0.0 { return .Insert { slot: i } }
+        let q = quads[i]
+        if q.kind != ui.engine.QUAD_RECT || q.flags != 0u32 { continue }
+        let rect = std.simd.f32x4.to_array(q.rect)
+        // D3D12 includes a pixel center exactly on a zero-size rectangle.
+        if rect[2] == 0.0 && rect[3] == 0.0 &&
+            std.simd.f16x4.to_array(q.fill)[3].to_f32() == 0.0 &&
+            std.simd.f16x4.to_array(q.border)[0].to_f32() == 0.0 &&
+            std.simd.f16x4.to_array(q.shadow)[3].to_f32() == 0.0 {
+            return .Insert { slot: i }
+        }
     }
     .Full
 }

@@ -182,6 +182,21 @@ test "bloodshot.capture: prepend_transparent_clear inserts once, preserves order
     assert clear_fits(quads.view_of(), 160.0, 96.0, true)
     assert !clear_fits(quads.view_of(), 160.0, 96.0, false)
 
+    // Zero area alone does not imply an unused slot on D3D12.
+    let point = ui.Rect.new(10.5, 10.5, 0.0, 0.0)
+    quads[42] = ui.engine.quad(point, ui.Rect.zero(), ui.engine.QUAD_RECT,
+        0u32, 0.0, 0.0, red, clear, 0.0, 0.0, 0.0, 1.0)
+    assert !clear_fits(quads.view_of(), 160.0, 96.0, false)
+    quads[42] = ui.engine.quad(point, ui.Rect.zero(), ui.engine.QUAD_RECT,
+        0u32, 0.0, 1.0, clear, red, 0.0, 0.0, 0.0, 1.0)
+    assert !clear_fits(quads.view_of(), 160.0, 96.0, false)
+    quads[42] = ui.engine.quad(point, ui.Rect.zero(), ui.engine.QUAD_RECT,
+        0u32, 0.0, 0.0, clear, clear, 2.0, 1.0, 0.5, 1.0)
+    assert !clear_fits(quads.view_of(), 160.0, 96.0, false)
+    quads[42] = ui.engine.quad(point, ui.Rect.zero(), ui.engine.QUAD_VIBRANCY,
+        0u32, 0.0, 0.0, clear, clear, 0.0, 0.0, 0.0, 1.0)
+    assert !clear_fits(quads.view_of(), 160.0, 96.0, false)
+
     // A masked sibling supplies a slot. Shift only the prefix, preserving the tail.
     quads[42] = ui.engine.quad(ui.Rect.zero(), ui.Rect.zero(), ui.engine.QUAD_RECT,
         0u32, 0.0, 0.0, clear, clear, 0.0, 0.0, 0.0, 1.0)
