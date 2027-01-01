@@ -85,7 +85,9 @@ test "image_sequence: Linux shares alternating pictures within a tap and recheck
                     std.sys.Fs.write(a, seq_test_png_rgba8(16u32, 16u32, 0u8, 255u8, 0u8, 255u8))?
                 }
                 let handle = if tap == 1 && i == 2 { other.plate().handle } else { source.plate().handle }
-                assert Host.exr_plate_bind(handle, i % 2, window.host_handle(), 0, i + 1) == 1
+                // Linux returns the external image ID recorded for this draw.
+                let bound = Host.exr_plate_bind(handle, i % 2, window.host_handle(), 0, i + 1)
+                assert bound == stage.images[i].image.to_u64()
             }
             // Last slots of distinct allocations: A and B end at 3 and 4.
             // A different handle or changed A also leaves the original at 1.
