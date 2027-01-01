@@ -18,7 +18,8 @@ invalid regions have `null` parents.
 intersections of each draw's axis-aligned bounds with the tag's `view_rect`.
 All layers participate; overlapping views can count the same draw. Runs and
 boxes use the dump's filtered, clipped `view_rect`. Stage triangles use the
-bounds of their three camera- and layer-mapped vertices. Shader stamps use
+bounds of their three camera- and layer-mapped vertices. `QUAD_OVERLAY`
+triangles skip the camera and still receive the layer transform. Shader stamps use
 their camera- and layer-mapped rectangles, one per stamp regardless of packed
 size. Counts include offscreen intersections. These are layout estimates:
 they ignore occlusion, layer opacity, triangle clips, lens and post effects.
@@ -41,7 +42,8 @@ Even an empty corner of a triangle's bounding box can contribute.
   curves. It cannot recover the number of authored paths.
 
 For T tags and D draws the inspection uses O(T + D) scratch space, including
-one view's distinct keys at a time. Containment and membership take O(T² + TD)
+one set of distinct keys cleared and reused between views. Untagged frames
+hash draws without storing draw records. Containment and membership take O(T² + TD)
 comparisons. Grid work is independent of image resolution.
 
 ## Fingerprint byte order
@@ -62,7 +64,9 @@ normalized to positive zero. Integers marked u32 are little-endian. Payloads:
    byte length and UTF-8 bytes of the JSON-encoded text including quotes.
 2. Box: kind and flags (u32 each), radius, then fill, second ink and shadow
    as four numbers each.
-3. Triangle: mapped `(x,y)` for A, B, C, then their three four-channel inks.
+3. Triangle: mapped `(x,y)` for A, B, C, then their three four-channel inks,
+   then all four `TriInst.meta` words in order (u32 clip index, flags and two
+   reserved words). The clip index enters the hash; the clip table does not.
 4. Shader: u32 word count and numbers from `ShaderInst.pack_into(false, …)`.
 
 Tags, frame number, images, UI-local triangles and other unlisted data do

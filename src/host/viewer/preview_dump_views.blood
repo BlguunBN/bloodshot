@@ -12,6 +12,7 @@ priv struct LayoutDraw {
 
 priv struct LayoutAudit {
     priv hash: u64 = 0xcbf29ce484222325u64
+    priv keep_draws: bool = false
     priv draws: Vec<LayoutDraw> = []
 }
 
@@ -53,10 +54,11 @@ pub fn LayoutAudit.record(mut a: LayoutAudit, d: LayoutDraw, layer: Option<u64>)
     a.number(d.rect.y)
     a.number(d.rect.w)
     a.number(d.rect.h)
-    a.draws.push(d)
+    if a.keep_draws { a.draws.push(d) }
 }
 
-priv fn layout_vertex(stage: Stage, cam: CameraPose, layer: Option<u64>, xy: [f32; 2]) -> ui.Rect {
+priv fn layout_vertex(stage: Stage, cam: CameraPose, layer: Option<u64>, xy: [f32; 2], overlay: bool) -> ui.Rect {
+    if overlay { return map_layer_rect(stage.layers, layer, ui.Rect.new(xy[0], xy[1], 0.0, 0.0)) }
     let p = cam.point(xy[0], xy[1])
     map_layer_rect(stage.layers, layer, ui.Rect.new(p.x, p.y, 0.0, 0.0))
 }
@@ -88,10 +90,12 @@ pub fn LayoutAudit.stage_draws(mut audit: LayoutAudit, stage: Stage, cam: Camera
             }
         }
         let t = stage.tris[i]
-        let a = layout_vertex(stage, cam, layer, std.simd.f32x2.to_array(t.a))
-        let b = layout_vertex(stage, cam, layer, std.simd.f32x2.to_array(t.b))
-        let c = layout_vertex(stage, cam, layer, std.simd.f32x2.to_array(t.c))
-        let link = i > 0 && prev_layer == layer && layout_fan_link(stage.tris[i - 1], t)
+        let meta = std.simd.u32x4.to_array(t.meta)
+        let overlay = (meta[1] & ui.engine.QUAD_OVERLAY) != 0u32
+        let a = layout_vertex(stage, cam, layer, std.simd.f32x2.to_array(t.a), overlay)
+        let b = layout_vertex(stage, cam, layer, std.simd.f32x2.to_array(t.b), overlay)
+        let c = layout_vertex(stage, cam, layer, std.simd.f32x2.to_array(t.c), overlay)
+        let link = audit.keep_draws && i > 0 && prev_layer == layer && layout_fan_link(stage.tris[i - 1], t)
         audit.record(LayoutDraw { kind: 2, rect: layout_triangle_bounds(a, b, c), continues: link }, layer)
         for p in [a, b, c] {
             audit.number(p.x)
@@ -100,6 +104,7 @@ pub fn LayoutAudit.stage_draws(mut audit: LayoutAudit, stage: Stage, cam: Camera
         audit.ink(std.simd.f16x4.to_array(t.ink_a))
         audit.ink(std.simd.f16x4.to_array(t.ink_b))
         audit.ink(std.simd.f16x4.to_array(t.ink_c))
+        for j in 0..4 { audit.word(meta[j]) }
         prev_layer = layer
     }
     // eval_scene_frame_finish has already applied the camera to shader stamps.
@@ -135,26 +140,27 @@ priv fn layout_quantize(x: f32) -> u64 {
     std.f32.min(1048575.0, std.f32.max(0.0, finite_f32(x)) * 4.0 + 0.5).to_u64()
 }
 
-priv fn layout_grid(r: ui.Rect, vw: f32, vh: f32) -> u64 {
+// Preserve the intersection endpoints: left + (right - left) can round past a cell edge.
+priv fn layout_grid(left: f32, top: f32, right: f32, bottom: f32, vw: f32, vh: f32) -> u64 {
     if !(vw > 0.0 && vh > 0.0) { return 0 }
     let cols = 0u64
     for x in 0..8 {
-        if r.x < vw * (x + 1).to_f32() / 8.0 && r.x + r.w > vw * x.to_f32() / 8.0 {
+        if left < vw * (x + 1).to_f32() / 8.0 && right > vw * x.to_f32() / 8.0 {
             cols = cols | (1u64 << x)
         }
     }
     let mask = 0u64
     for y in 0..5 {
-        if r.y < vh * (y + 1).to_f32() / 5.0 && r.y + r.h > vh * y.to_f32() / 5.0 {
+        if top < vh * (y + 1).to_f32() / 5.0 && bottom > vh * y.to_f32() / 5.0 {
             mask = mask | (cols << (8 * y))
         }
     }
     mask
 }
 
-priv fn append_layout_counts(mut out: str, draws: [LayoutDraw], view: ui.Rect, vw: f32, vh: f32) {
+priv fn append_layout_counts(mut out: str, draws: [LayoutDraw], view: ui.Rect, vw: f32, vh: f32, mut buckets: Set<u64>) {
     let counts = [0u64; 4]
-    let buckets: Set<u64> = Set.new()
+    buckets.clear()
     let mask = 0u64
     let curved = 0u64
     let fan_len = 0u64
@@ -172,7 +178,7 @@ priv fn append_layout_counts(mut out: str, draws: [LayoutDraw], view: ui.Rect, v
         counts[d.kind] += 1
         let key = (d.kind << 60) | (layout_quantize(r.w) << 40) | (layout_quantize(r.h) << 20) | layout_quantize(d.radius)
         let _ = buckets.insert(key)
-        mask = mask | layout_grid(ui.Rect.new(x, y, right - x, bottom - y), vw, vh)
+        mask = mask | layout_grid(x, y, right, bottom, vw, vh)
         fan_len = if d.continues { fan_len + 1 } else if d.kind == 2 { 1 } else { 0 }
         if fan_len == 2 || d.radius > 0.0 { curved += 1 }
     }
@@ -187,6 +193,7 @@ priv fn append_layout_views(mut out: str, audit: LayoutAudit, stage: Stage, cam:
         rects.push(map_layer_rect(stage.layers, t.layer, cam.rect(t.rect)))
     }
     out.push(",\"draw_hash\":\"${layout_hash_hex(audit.hash)}\",\"views\":[")
+    let buckets: Set<u64> = Set.new()
     for i in 0..rects.len() {
         if i > 0 { out.push(",") }
         let parent = match layout_parent(rects.view_of(), i) {
@@ -194,7 +201,7 @@ priv fn append_layout_views(mut out: str, audit: LayoutAudit, stage: Stage, cam:
             .None => "null"
         }
         out.push("{\"name\":${std.json.encode(stage.tags[i].name)},\"parent_index\":$parent,")
-        append_layout_counts(mut out, audit.draws.view_of(), rects[i], vw, vh)
+        append_layout_counts(mut out, audit.draws.view_of(), rects[i], vw, vh, mut buckets)
         out.push("}")
     }
     out.push("]")

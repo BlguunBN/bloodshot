@@ -207,7 +207,7 @@ test "bloodshot.preview_dump: consecutive fan, disconnected triangle and shader 
     let before = LayoutAudit {}
     before.stage_draws(st, cam)
     st.shader(ui.Rect.new(70.0, 40.0, 10.0, 10.0), bloodshot.gpu.ShaderKind.bar(0.5, 1.0, 0.0, 0.0), 0.0, 1.0)
-    let audit = LayoutAudit {}
+    let audit = LayoutAudit { keep_draws: true }
     audit.stage_draws(st, cam)
     assert audit.hash != before.hash
     let out = "{\"tags\":[]"

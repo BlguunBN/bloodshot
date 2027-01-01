@@ -271,7 +271,7 @@ priv fn format_layout_frame_json<Rig: Painter, T: ui.engine.TextSystem>(
     out.push("\"height_px\":${spec.height_px.to_u64()},\"scale\":${spec.scale.factor()}},")
     append_timeline_json(mut out, scene.tl, scene.cuts, scene.duration_ns, spec.fps, t_ns)
     let cam = append_camera_json(mut out, scene.camera, spec, h.stage, t_ns)
-    let audit = LayoutAudit {}
+    let audit = LayoutAudit { keep_draws: !h.stage.tags.is_empty() }
 
     out.push("\"runs\":[")
     let first_run = true
