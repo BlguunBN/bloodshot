@@ -189,12 +189,32 @@ download() {
 
 # One installer at a time. Publish complete directories on the same filesystem.
 mkdir -p "$ROOT/.toolchain"
-chmod go-w "$ROOT/.toolchain"
+chmod go-w "$ROOT/.toolchain" 2>/dev/null || true
 STAGE="$ROOT/.toolchain/.install-${REV}"
-if ! mkdir -m 700 "$STAGE"; then
-  echo "install-toolchain.sh: check for another setup before removing $STAGE" >&2
-  exit 1
+if ! mkdir "$STAGE" 2>/dev/null; then
+  # Git Bash mkdir -m fails after creating the directory on Windows, so an older
+  # run could leave STAGE behind without an owner. Remove only our own staging
+  # directory when its recorded setup process is gone.
+  owner="$(cat "$STAGE/owner" 2>/dev/null || true)"
+  if [[ -z "$owner" ]]; then
+    for _ in 1 2 3; do
+      sleep 1
+      owner="$(cat "$STAGE/owner" 2>/dev/null || true)"
+      [[ -n "$owner" ]] && break
+    done
+  fi
+  if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
+    echo "install-toolchain.sh: another setup is already running (pid $owner); check $STAGE" >&2
+    exit 1
+  fi
+  rm -rf "$STAGE" 2>/dev/null || true
+  if ! mkdir "$STAGE" 2>/dev/null; then
+    echo "install-toolchain.sh: check for another setup before removing $STAGE" >&2
+    exit 1
+  fi
 fi
+chmod 700 "$STAGE" 2>/dev/null || true
+printf '%s\n' "$$" > "$STAGE/owner"
 TMP_DL=""
 trap 'rm -rf "$STAGE" ${TMP_DL:+"$TMP_DL"}' EXIT
 

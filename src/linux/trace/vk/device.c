@@ -72,12 +72,17 @@ static bool family(Vulkan *v,VkPhysicalDevice gpu,unsigned *which) {
   return i<n;
 }
 
-static const char *choose(Vulkan *v,VkPhysicalDevice gpu,bool force,unsigned *index) {
+static const char *choose(Vulkan *v,VkPhysicalDevice gpu,bool allow_integrated,bool force,unsigned *index) {
   VkPhysicalDeviceProperties2 props={.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
   v->fn.GetPhysicalDeviceProperties2(gpu,&props);
   VkPhysicalDeviceProperties *p=&props.properties;
-  bool hardware=p->deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ||
-                p->deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  // A discrete GPU owns the shot when one is present. Integrated adapters stay
+  // a fallback: hybrid laptops enumerate the iGPU first, and some Windows iGPU
+  // Vulkan drivers fault while creating the ray-query pipeline.
+  bool discrete=p->deviceType==VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+  bool hardware=discrete||p->deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+  if (!discrete && !(allow_integrated && p->deviceType==VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) && !force)
+    return allow_integrated ? "software or non-hardware adapter" : "no discrete Vulkan adapter";
   if (!hardware && !force) return "software or non-hardware adapter";
   if (p->apiVersion<VK_API_VERSION_1_2 || !supported(v,gpu))
     return "requires Vulkan 1.2, KHR acceleration structures, ray query, device addresses and deferred host operations";
@@ -137,8 +142,8 @@ static const char *discover(Vulkan *v,bool force,unsigned *queue) {
   if (!gpus) return "cannot enumerate Vulkan devices";
   const char *error="no available Vulkan ray query adapter";
   if (v->fn.EnumeratePhysicalDevices(v->instance,&n,gpus)==VK_SUCCESS) {
-    for (unsigned pass=0;pass<=force && error;pass++)
-      for (unsigned i=0;i<n && error;i++) error=choose(v,gpus[i],pass!=0,queue);
+    for (unsigned pass=0;pass<=1+(force?1u:0u) && error;pass++)
+      for (unsigned i=0;i<n && error;i++) error=choose(v,gpus[i],pass>=1,pass>=2,queue);
   }
   free(gpus);
   return error;

@@ -256,6 +256,9 @@ static bool bs_face_color(IDWriteFontFace *face) {
   return false;
 }
 
+static bool bs_glyph_ink(IDWriteFontFace *face, uint16_t gid, float em, float dx,
+                         float dy, BsInkSink *sink);
+
 #include "project_type.h"
 
 static bool bs_glyph_ink(IDWriteFontFace *face, uint16_t gid, float em, float dx,

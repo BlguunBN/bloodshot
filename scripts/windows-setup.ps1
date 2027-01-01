@@ -199,11 +199,25 @@ if (-not $CurlExe) {
 }
 
 function Quote-Ps([string]$s) {
-    return "'" + $s.Replace("'", "''") + "'"
+    # PowerShell also treats typographic single quotes as delimiters.
+    return "'" + ($s -replace "['\u2018-\u201b]", '$0$0') + "'"
 }
 
 function Quote-Sh([string]$s) {
     return "'" + $s.Replace("'", "'\''") + "'"
+}
+
+function Get-BuildDefaults {
+    $ps = ''
+    $sh = ''
+    foreach ($name in 'BLOOD_CPU', 'BLOODSHOT_STAGE_ROOT') {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ([string]::IsNullOrWhiteSpace($value)) { continue }
+        $ps += "`n" + ('if (-not $env:{0}) {{ $env:{0} = {1} }}' -f $name, (Quote-Ps $value))
+        if ($name -eq 'BLOODSHOT_STAGE_ROOT') { $value = ConvertTo-PosixPath $value }
+        $sh += "`n" + ('if [ -z "${{{0}:-}}" ]; then export {0}={1}; fi' -f $name, (Quote-Sh $value))
+    }
+    return @{ PowerShell = $ps; Bash = $sh }
 }
 
 function Write-Utf8Lf([string]$path, [string]$content) {
@@ -237,6 +251,31 @@ function Assert-Sha256([string]$path, [string]$expected, [string]$label, [string
     }
 }
 
+# Removes a directory tree, including paths beyond MAX_PATH on PowerShell 5.1.
+function Remove-Tree([string]$path) {
+    if ([string]::IsNullOrWhiteSpace($path)) { return }
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try {
+        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+        return
+    } catch {
+    }
+    $full = [System.IO.Path]::GetFullPath($path)
+    $empty = Join-Path ([System.IO.Path]::GetTempPath()) ("bloodshot-rm-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $empty | Out-Null
+    try {
+        & "$env:WINDIR\System32\robocopy.exe" $empty $full /MIR /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+    } finally {
+        Remove-Item -LiteralPath $empty -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $path) {
+        & "$env:WINDIR\System32\cmd.exe" /d /c "rd /s /q `"$full`"" | Out-Null
+    }
+    if (Test-Path -LiteralPath $path) {
+        Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-VerifiedArchive([string]$url, [string]$dest, [string]$sha256, [string]$label, [string]$ghTag = '', [string]$ghPattern = '', [string]$hint = '') {
     if (-not (Test-Path -LiteralPath $dest)) {
         $part = "$dest.part.$PID"
@@ -261,7 +300,7 @@ function Get-VerifiedArchive([string]$url, [string]$dest, [string]$sha256, [stri
                             $ok = $true
                         }
                     } finally {
-                        if (Test-Path -LiteralPath $ghDir) { Remove-Item -LiteralPath $ghDir -Recurse -Force }
+                        Remove-Tree $ghDir
                     }
                 }
             }
@@ -282,7 +321,7 @@ function Get-VerifiedArchive([string]$url, [string]$dest, [string]$sha256, [stri
 }
 
 function Expand-WithTar([string]$archive, [string]$destDir, [string[]]$members = @()) {
-    if (Test-Path -LiteralPath $destDir) { Remove-Item -LiteralPath $destDir -Recurse -Force }
+    Remove-Tree $destDir
     New-Item -ItemType Directory -Force -Path $destDir | Out-Null
     $argsList = @('-xf', $archive, '-C', $destDir)
     if ($members -and $members.Count -gt 0) {
@@ -393,7 +432,7 @@ function Test-ValidPkgDir([string]$pkgDir) {
 }
 
 function Stage-PkgSnapshot([string]$srcPkg, [string]$dstPkg) {
-    if (Test-Path -LiteralPath $dstPkg) { Remove-Item -LiteralPath $dstPkg -Recurse -Force }
+    Remove-Tree $dstPkg
     New-Item -ItemType Directory -Force -Path $dstPkg | Out-Null
     foreach ($d in $PkgTopDirs) {
         $sd = Join-Path $srcPkg $d
@@ -404,7 +443,7 @@ function Stage-PkgSnapshot([string]$srcPkg, [string]$dstPkg) {
     }
     foreach ($u in $PkgUnusedDirs) {
         $up = Join-Path $dstPkg $u
-        if (Test-Path -LiteralPath $up) { Remove-Item -LiteralPath $up -Recurse -Force }
+        Remove-Tree $up
     }
     # Match scripts/install-toolchain.sh: strip upstream test batches and test_deps.
     foreach ($m in $PkgMembers) {
@@ -801,7 +840,7 @@ if (-not [string]::IsNullOrWhiteSpace($ZlibRoot)) {
             Expand-WithTar $zlibTar $zlibX
         }
         $zlibObjDir = Join-Path $Src "zlib-$ZlibVersion-obj"
-        if (Test-Path -LiteralPath $zlibObjDir) { Remove-Item -LiteralPath $zlibObjDir -Recurse -Force }
+        Remove-Tree $zlibObjDir
         New-Item -ItemType Directory -Force -Path $zlibObjDir | Out-Null
 
         $hadInc = Test-Path -LiteralPath 'Env:INCLUDE'
@@ -963,13 +1002,13 @@ if ($stdSrc) {
         }
         if ($needCopy) {
             $storeTmp = "$Store.tmp.$PID"
-            if (Test-Path -LiteralPath $storeTmp) { Remove-Item -LiteralPath $storeTmp -Recurse -Force }
+            Remove-Tree $storeTmp
             Copy-Dir $stdSrc $storeTmp
             if (-not (Test-Path -LiteralPath (Join-Path $storeTmp 'sysroot.k2'))) {
-                Remove-Item -LiteralPath $storeTmp -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Tree $storeTmp
                 throw "windows-setup: copied std-store is missing sysroot.k2"
             }
-            if (Test-Path -LiteralPath $Store) { Remove-Item -LiteralPath $Store -Recurse -Force }
+            Remove-Tree $Store
             Move-Item -LiteralPath $storeTmp -Destination $Store -Force
             Ok "std-store $reason -> $Store"
         } else {
@@ -1032,13 +1071,11 @@ if ($NoPkg) {
                 if (Test-ReparsePoint $pkgRoot) {
                     throw 'windows-setup: refusing to delete pkg/ junction'
                 }
-                Remove-Item -LiteralPath $pkgRoot -Recurse -Force
+                Remove-Tree $pkgRoot
             }
             Move-Item -LiteralPath $pkgStage -Destination $pkgRoot -Force
         } finally {
-            if (Test-Path -LiteralPath $pkgStage) {
-                Remove-Item -LiteralPath $pkgStage -Recurse -Force -ErrorAction SilentlyContinue
-            }
+            Remove-Tree $pkgStage
         }
         Ok "pkg/ staged ($($PkgTopDirs.Count) dirs, $($PkgMembers.Count) package.blood members, real copy)"
     }
@@ -1076,6 +1113,8 @@ $qCxxPs      = Quote-Ps $cxx
 $qIncPs      = Quote-Ps $IncludeList
 $qLibPs      = Quote-Ps $LibList
 
+$defaults = Get-BuildDefaults
+
 $ps1 = @"
 # Generated by scripts/windows-setup.ps1. Re-run that script to refresh; do not edit.
 # Usage: . .\target\win\env.ps1
@@ -1085,7 +1124,7 @@ if ((`";`$env:PATH;`").IndexOf(`";`" + $qClangBinPs + `";`", [System.StringCompa
 if ((`";`$env:PATH;`").IndexOf(`";`$BloodWin\bin;`", [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { `$env:PATH = "`$BloodWin\bin;" + `$env:PATH }
 if (-not `$env:BLOOD_BIN)       { `$env:BLOOD_BIN       = "`$BloodWin\bin\blood.exe" }
 if (-not `$env:BLOOD_STD_STORE) { `$env:BLOOD_STD_STORE = "`$BloodWin\std-store" }
-if (-not `$env:BLOOD_CC)        { `$env:BLOOD_CC        = $qClangPs }
+if (-not `$env:BLOOD_CC)        { `$env:BLOOD_CC        = $qClangPs }$($defaults.PowerShell)
 `$env:CC                    = $qClangPs
 `$env:CXX                   = $qCxxPs
 `$env:INCLUDE               = $qIncPs
@@ -1095,7 +1134,8 @@ if (-not `$env:BLOOD_CC)        { `$env:BLOOD_CC        = $qClangPs }
 `$env:WGPU_HOME             = `$BloodWin
 `$env:BLOODSHOT_NATIVE_ROOT = `$BloodRoot
 "@
-Write-Utf8Lf (Join-Path $Win 'env.ps1') $ps1
+# Windows PowerShell 5.1 needs a BOM for non-ASCII paths.
+Write-Utf8Lf (Join-Path $Win 'env.ps1') ([char]0xfeff + $ps1)
 
 $posixClang = ConvertTo-PosixPath $clang
 $posixCxx = $posixClang -replace 'clang\.exe$', 'clang++.exe'
@@ -1127,7 +1167,7 @@ case ":`$PATH:" in *":`${_blood_clang_bin}:"*) ;; *) export PATH="`${_blood_clan
 case ":`$PATH:" in *":`${_blood_win}/bin:"*) ;; *) export PATH="`${_blood_win}/bin:`$PATH" ;; esac
 if [ -z "`${BLOOD_BIN:-}" ]; then export BLOOD_BIN="`$_blood_win/bin/blood.exe"; fi
 if [ -z "`${BLOOD_STD_STORE:-}" ]; then export BLOOD_STD_STORE="`$_blood_win_w\\std-store"; fi
-if [ -z "`${BLOOD_CC:-}" ]; then export BLOOD_CC=$qBloodCcSh; fi
+if [ -z "`${BLOOD_CC:-}" ]; then export BLOOD_CC=$qBloodCcSh; fi$($defaults.Bash)
 export CC=$qClangSh
 export CXX=$qCxxSh
 export INCLUDE=$qIncSh
