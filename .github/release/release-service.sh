@@ -40,7 +40,9 @@ publish() {
     "macos-arm64=bloodshot-$version-macos-arm64.tar.gz=bloodshot-$version-macos-arm64.tar.gz" \
     "linux-x64=bloodshot-$version-linux-x64.tar.gz=bloodshot-$version-linux-x64.tar.gz" \
     "linux-x64-sig=bloodshot-$version-linux-x64.tar.gz.sig=bloodshot-$version-linux-x64.tar.gz.sig" \
-    "install=install.sh=install.sh"
+    "windows-x64=bloodshot-$version-windows-x64.zip=bloodshot-$version-windows-x64.zip" \
+    "install=install.sh=install.sh" \
+    "install-ps1=install.ps1=install.ps1"
   do
     target=${entry%%=*}
     rest=${entry#*=}

@@ -45,23 +45,30 @@ any frame across machines in any order and get the same pixels and audio.
 
 ## Install
 
-Bloodshot ships standalone CLI builds for **macOS arm64** and **Linux x86_64** from
-[Anomaly Releases](https://anoma.ly/release/bloodshot/cli/stable.json). Pick whichever
-install method fits your machine.
+Bloodshot ships standalone CLI builds for **macOS arm64**, **Linux x86_64** and
+**Windows x64** from [Anomaly Releases](https://anoma.ly/release/bloodshot/cli/stable.json).
+Pick whichever install method fits your machine.
 
 ### Install script
 
-Works on macOS arm64 and Linux x86_64:
+macOS arm64, Linux x86_64 and Windows x64:
 
 ```sh
 curl -fsSL https://anoma.ly/release/bloodshot/cli/stable/install | sh
 ```
 
-The installer verifies the macOS code signature or the Linux ed25519 signature, installs
-`bloodshot` to `~/.local/bin`, and writes an `install.json` receipt. Use
-`BLOODSHOT_INSTALL_CHANNEL=dev` for the dev channel or `BLOODSHOT_INSTALL_DIR` to change
-the install directory. `bloodshot update` updates direct installs from the channel they
-were installed from.
+```powershell
+irm https://anoma.ly/release/bloodshot/cli/stable/install-ps1 | iex
+```
+
+The Unix installer verifies the macOS code signature or the Linux ed25519 signature; the
+Windows installer verifies the manifest, archive size, SHA-256 and zip member allowlist.
+Both install to a per-user directory (`~/.local/bin` or
+`%LOCALAPPDATA%\Programs\bloodshot`) and write an `install.json` receipt. Use
+`BLOODSHOT_INSTALL_CHANNEL=dev` (or `-Channel dev`) for the dev channel or
+`BLOODSHOT_INSTALL_DIR` / `-InstallDir` to change the install directory (pass
+`-NoPathUpdate` on Windows to skip the user PATH entry, or run `install.ps1 -Uninstall`).
+`bloodshot update` updates direct installs from the channel they were installed from.
 
 ### Homebrew
 
@@ -108,7 +115,7 @@ export — and renders a single 1080p frame to `target/cup.png`. Run
 [Setup](docs/setup.md) installs the pinned Blood toolchain ([scripts/BLOOD_SHA](scripts/BLOOD_SHA))
 locally via [install-toolchain.sh](scripts/install-toolchain.sh) for `macos-arm64`,
 `linux-x86_64`, and `linux-arm64`. To build the standalone CLI locally, see the
-[standalone CLI section](docs/setup.md#standalone-cli-macos-arm64-and-linux-x86_64).
+[standalone CLI section](docs/setup.md#standalone-cli-macos-arm64-linux-x86_64-and-windows-x64).
 
 ## Model and light in 3D
 
