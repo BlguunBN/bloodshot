@@ -62,6 +62,8 @@ pub struct TreeSpec {
     pub bark: BarkMeshOptions = BarkMeshOptions {}
     /// Phyllotaxis and leaf-blade controls.
     pub foliage: PhyllotaxisOptions = PhyllotaxisOptions {}
+    /// Distance level-of-detail tier (`.Full` preserves hero geometry).
+    pub lod: TreeLod = .Full
 }
 
 /// A complete, deterministic botanical tree with skeleton, separate bark and
@@ -644,7 +646,11 @@ pub fn BotanicalTree.grow(spec: TreeSpec) -> BotanicalTree {
     let max_ch = if spec.species == .Pine { 6u64 } else { 3u64 }
     let buds = colonize_from_scaffold(rule, move scaffold, sites, max_ch)
     botanical_append_droop_shoots(mut buds, spec)
-    BotanicalTree.from_buds(buds, spec.pipe, spec.bark, spec.foliage)
+    if spec.lod == .Full {
+        BotanicalTree.from_buds(buds, spec.pipe, spec.bark, spec.foliage)
+    } else {
+        botanical_build_tree_lod(buds, spec)
+    }
 }
 
 /// Rebuild the foliage `Mesh3D` applying a `CanopyMask` (shedding leaves where
